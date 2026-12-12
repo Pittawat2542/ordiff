@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-  <defs><linearGradient id="surface" x1="0" y1="0" x2="0" y2="64" gradientUnits="userSpaceOnUse"><stop offset="0%" style="stop-color:#303030"/><stop offset="100%" style="stop-color:#181818"/></linearGradient></defs>
-  <rect width="64" height="64" rx="17" fill="url(#surface)"/>
-  <rect x="0.5" y="0.5" width="63" height="63" rx="16.5" fill="none" stroke="#fff" stroke-opacity="0.12"/>
-  <g transform="translate(8 8) scale(1.2)"><g fill="none" stroke="#f8f8f8" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"><path d="M16 6C10.477 6 6 10.477 6 16v8c0 5.523 4.477 10 10 10v-8"/><path d="M24 34c5.523 0 10-4.477 10-10v-8c0-5.523-4.477-10-10-10v8"/></g></g>
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="Ordiff">
+  <rect width="32" height="32" rx="8" fill="#1c1c1e"/>
+  <path d="M27.926 19.081C27.351 21.543 26.033 23.825 24.201 25.548C22.368 27.271 20.031 28.429 17.586 28.85C15.142 29.271 12.602 28.955 10.375 27.988C8.148 27.021 6.242 25.411 4.932 23.442C3.622 21.474 2.909 19.157 2.862 16.857C2.814 14.557 3.429 12.28 4.581 10.352C5.733 8.425 7.416 6.848 9.376 5.829C11.336 4.811 13.567 4.35 15.757 4.503A1.475 1.475 0 0 1 15.552 7.446C13.92 7.332 12.257 7.721 10.852 8.536C9.448 9.352 8.309 10.59 7.616 12.02C6.922 13.45 6.675 15.065 6.883 16.588C7.091 18.112 7.749 19.537 8.714 20.652C9.679 21.767 10.945 22.57 12.296 22.974C13.648 23.379 15.08 23.387 16.389 23.035C17.697 22.682 18.881 21.973 19.793 21.023C20.706 20.073 21.348 18.884 21.645 17.614A3.225 3.225 0 0 1 27.926 19.081Z" fill="#fff"/>
+  <path d="M22 5A2 2 0 0 1 26 5V6H27A2 2 0 0 1 27 10H26V11A2 2 0 0 1 22 11V10H21A2 2 0 0 1 21 6H22Z" fill="#fff"/>
+  <path d="M12 13.5H17A2 2 0 0 1 17 17.5H12A2 2 0 0 1 12 13.5Z" fill="#fff"/>
 </svg>

@@ -454,10 +454,6 @@
   .brand-symbol {
     inline-size: 32px;
     block-size: 32px;
-    stroke: currentColor;
-    stroke-width: 4;
-    stroke-linecap: round;
-    stroke-linejoin: round;
   }
   .brand-caption {
     margin-inline-start: auto;
