@@ -28,52 +28,86 @@ const revision = (record, expected) => {
       { currentRevision: record?.revision || 0, current: record },
     );
 };
-const fingerprint = (s) =>
-  digest([s.path, (s.lines || []).map((l) => [l.type, l.text])]);
+// More than one candidate makes the pairing ambiguous, in either direction.
+function recordCandidate(index, key, value) {
+  if (!index.has(key)) index.set(key, value);
+  else if (index.get(key) !== value) index.set(key, null);
+}
+
+function byContent(sections) {
+  const index = new Map();
+  for (const section of sections) {
+    // Link replacements may have a binary side with no visible lines.
+    // Both link and binary IDs include the complete revision hashes.
+    const link =
+      section.modes?.before === "120000" || section.modes?.after === "120000";
+    const fingerprint =
+      section.binary || link
+        ? section.id
+        : digest([
+            section.path,
+            section.modes,
+            section.lines.map((l) => [l.type, l.text, !!l.noNewline]),
+          ]);
+    recordCandidate(index, fingerprint, section.id);
+  }
+  return index;
+}
+
+function* sourceRows(section) {
+  // Binary, metadata-only and whole-file additions have no source rows.
+  // Reserve zero for them, retaining the same ambiguity checks as text.
+  let hasRows = false;
+  for (const line of section.lines) {
+    if (line.old == null) continue;
+    hasRows = true;
+    yield line.old;
+  }
+  if (!hasRows) yield 0;
+}
+
 export function matchSections(previous, current) {
   const matches = {},
     used = new Set();
-  for (const section of current.sections) {
-    const candidates = (previous?.sections || []).filter(
-      (old) =>
-        old.path === section.path && fingerprint(old) === fingerprint(section),
-    );
-    const currentCopies = current.sections.filter(
-      (s) => s.path === section.path && fingerprint(s) === fingerprint(section),
-    );
-    if (candidates.length === 1 && currentCopies.length === 1) {
-      matches[section.id] = { previousId: candidates[0].id, kind: "unchanged" };
-      used.add(candidates[0].id);
+  const originals = previous?.sections || [];
+  const previousByContent = byContent(originals);
+  for (const [fingerprint, id] of byContent(current.sections)) {
+    const previousId = previousByContent.get(fingerprint);
+    if (id && previousId) {
+      matches[id] = { previousId, kind: "unchanged" };
+      used.add(previousId);
     }
   }
-  // Only unique, overlapping ranges establish a modified correspondence; ambiguous hunks stay unmatched.
-  const range = (s) =>
-    (s.lines || []).map((l) => l.old).filter((n) => n !== null);
-  for (const section of current.sections.filter((s) => !matches[s.id])) {
-    const lines = range(section);
-    if (!lines.length) continue;
-    const candidates = (previous?.sections || []).filter(
-      (old) =>
-        !used.has(old.id) &&
-        old.path === section.path &&
-        range(old).some((n) => lines.includes(n)),
-    );
-    if (candidates.length !== 1) continue;
-    const old = candidates[0];
-    const reverse = current.sections.filter(
-      (s) =>
-        !matches[s.id] &&
-        s.path === old.path &&
-        range(s).some((n) => range(old).includes(n)),
-    );
-    if (reverse.length === 1) {
-      matches[section.id] = { previousId: old.id, kind: "modified" };
-      used.add(old.id);
+  // Index remaining hunks by source coordinate. A split or merged range
+  // cannot establish a unique correspondence, even if it shares a line.
+  const byPath = new Map();
+  for (const section of originals) {
+    if (used.has(section.id)) continue;
+    if (!byPath.has(section.path)) byPath.set(section.path, new Map());
+    const rows = byPath.get(section.path);
+    for (const n of sourceRows(section)) recordCandidate(rows, n, section.id);
+  }
+  const forward = new Map(),
+    reverse = new Map();
+  for (const section of current.sections) {
+    const rows = byPath.get(section.path);
+    if (matches[section.id] || !rows) continue;
+    for (const n of sourceRows(section)) {
+      if (!rows.has(n)) continue;
+      const old = rows.get(n);
+      recordCandidate(forward, section.id, old);
+      if (old) recordCandidate(reverse, old, section.id);
+    }
+  }
+  for (const [id, previousId] of forward) {
+    if (previousId && reverse.get(previousId) === id) {
+      matches[id] = { previousId, kind: "modified" };
+      used.add(previousId);
     }
   }
   return {
     matches,
-    removed: (previous?.sections || [])
+    removed: originals
       .filter((s) => !used.has(s.id))
       .map((s) => ({ id: s.id, path: s.path, symbol: s.symbol })),
   };
@@ -91,6 +125,30 @@ function newPass(snapshot, previous = null) {
     planHistory: [],
   };
 }
+// v0.4 saved source text but omitted Git's no-newline marker. Recover it
+// in memory only, keeping persisted hunk IDs valid for existing decisions.
+function restoreLineEndings(snapshot) {
+  const endings = new Map();
+  for (const file of snapshot.files || []) {
+    if (!file.id) continue;
+    for (const side of ["before", "after"]) {
+      const text = file[`${side}Text`];
+      if (file[side]?.mode || !text || text.endsWith("\n")) continue;
+      const last = endings.get(file.id) || {};
+      last[side === "before" ? "old" : "new"] = text.split("\n").length;
+      endings.set(file.id, last);
+    }
+  }
+  if (!endings.size) return;
+  for (const section of snapshot.sections) {
+    const last = endings.get(section.fileId);
+    if (!last) continue;
+    for (const line of section.lines)
+      if ((last.old && line.old === last.old) || (last.new && line.new === last.new))
+        line.noNewline = true;
+  }
+}
+
 export class ReviewStore {
   constructor(stateFile, limits = {}) {
     this.limits = {
@@ -147,6 +205,7 @@ export class ReviewStore {
                   join(this.root, "blobs", file[`${side}TextHash`] + ".txt"),
                   "utf8",
                 );
+          restoreLineEndings(data.snapshots[id]);
         } catch (e) {
           if (e.code !== "ENOENT") throw e;
           metadata.evicted = true;
@@ -983,6 +1042,7 @@ export class ReviewStore {
       if (typeof text !== "string")
         fail(422, "INVALID_ANCHOR", "Text is unavailable on this side.");
       const rows = text.split("\n");
+      if (rows.at(-1) === "") rows.pop();
       if (anchor.endLine > rows.length)
         fail(422, "INVALID_ANCHOR", "The selection is outside the file.");
       anchor.quote = rows

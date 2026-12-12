@@ -106,6 +106,7 @@ test('workspace events report revisions without rescanning Git and reject cross-
 
 test('a real MCP stdio client can discover tools, read Git hunks, and send a plan to the same app', async t => {
   const { path, store, url, post } = await setup(t);
+  await symlink('run.ts', join(path, 'status-link'));
   await post('/api/repository', { path });
   const child = spawn(process.execPath, ['server/mcp.js'], { cwd: process.cwd(), env: { ...process.env, ORDIFF_URL: url }, stdio: ['pipe', 'pipe', 'pipe'] });
   t.after(() => { child.stdin.end(); child.kill(); });
@@ -137,6 +138,10 @@ test('a real MCP stdio client can discover tools, read Git hunks, and send a pla
   assert.equal(contextResult.isError, undefined);
   const context = JSON.parse(contextResult.content[0].text);
   assert.ok(context.sections[0].lines.some(line => line.text.includes('failed')));
+  const link = context.sections.find(section => section.path === 'status-link');
+  assert.deepEqual(link.modes, { before: null, after: '120000' });
+  assert.equal(link.lines[0].text, 'run.ts');
+  assert.equal(link.lines[0].noNewline, true);
   const submitted = await rpc('tools/call', { name: 'submit_review_plan', arguments: { version: context.version, groups: [{ title: 'Expose failure', sections: [context.sections[0].id] }] } });
   assert.equal(submitted.isError, undefined);
   assert.equal(store.snapshot().groups[0].title, 'Expose failure');

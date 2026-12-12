@@ -189,6 +189,7 @@ serveStdio(() => {
           id: section.id,
           path: section.path,
           hunk: section.symbol,
+          ...(section.modes ? { modes: section.modes } : {}),
           ...(section.binary ? { binary: true } : {}),
           ...(includeDiff ? { lines: section.lines } : {}),
         })),

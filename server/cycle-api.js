@@ -155,7 +155,8 @@ export async function cycleRoute(store, request, url, body, reply) {
         "Full text is unavailable for this revision. Use its preview or download.",
       );
     const rows = text.split("\n");
-    if (rows.at(-1) === "") rows.pop();
+    const noNewline = rows.at(-1) !== "";
+    if (!noNewline) rows.pop();
     const start = Math.max(1, Number(url.searchParams.get("start")) || 1),
       { limit } = pagination();
     reply(200, {
@@ -166,7 +167,11 @@ export async function cycleRoute(store, request, url, body, reply) {
       totalLines: rows.length,
       lines: rows
         .slice(start - 1, start - 1 + limit)
-        .map((text, i) => ({ number: start + i, text })),
+        .map((text, i) => ({
+          number: start + i,
+          text,
+          ...(noNewline && start + i === rows.length ? { noNewline: true } : {}),
+        })),
     });
     return true;
   }

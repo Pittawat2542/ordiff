@@ -5,7 +5,8 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
-import { readRepository } from "../server/git.js";
+import { readRepository, sourceSignature } from "../server/git.js";
+import { matchSections } from "../server/review-store.js";
 import { WorkspaceStore } from "../server/workspace.js";
 const git = (root, ...args) =>
   execFileSync("git", ["-c", "commit.gpgsign=false", "-C", root, ...args], {
@@ -51,6 +52,33 @@ test("commit comparisons ignore unrelated working edits and resolve both revisio
   });
   assert.equal(snapshot.files?.[0].afterText, "one\nchanged\nthree\n");
   assert.equal(snapshot.resolved?.after, after);
+});
+test("source signatures distinguish edited working files and moving branch tips", async (t) => {
+  const root = await fixture(t);
+  const working = await readRepository(root);
+  const signature = await sourceSignature(working);
+  assert.equal(await sourceSignature(working), signature);
+  await writeFile(join(root, "code.txt"), "modified again\n");
+  assert.notEqual(await sourceSignature(working), signature);
+
+  git(root, "branch", "base");
+  const branch = await readRepository(root, {
+    kind: "branch",
+    baseRef: "base",
+    headRef: "HEAD",
+  });
+  const tip = await sourceSignature(branch);
+  git(root, "commit", "-qam", "advance HEAD");
+  assert.notEqual(await sourceSignature(branch), tip);
+});
+test("follow-up edits to newly changed paths refresh a pending update", async (t) => {
+  const root = await fixture(t);
+  const displayed = await readRepository(root);
+  const file = join(root, "new file.txt");
+  await writeFile(file, "first draft\n");
+  const first = await sourceSignature(displayed);
+  await writeFile(file, "second draft of this file\n");
+  assert.notEqual(await sourceSignature(displayed), first);
 });
 test("agent capture does not activate a new pass or replace the visible snapshot", async (t) => {
   const root = await fixture(t);
@@ -188,6 +216,51 @@ test("review decisions are pass-scoped and stale decisions cannot overwrite newe
   );
   await store.cycleAction("pass.restart", { clientMutationId: "restart" });
   assert.deepEqual(store.snapshot().cycle.pass.decisions, {});
+});
+test("same-size binary edits are modified even when the placeholder is identical", async (t) => {
+  const root = await fixture(t);
+  const path = join(root, "image.bin");
+  await writeFile(path, Buffer.from([0, 1, 2, 3]));
+  const store = new WorkspaceStore();
+  const first = await store.connect(root);
+  const original = first.sections.find((s) => s.binary);
+  await writeFile(path, Buffer.from([0, 4, 5, 6]));
+  await store.refresh();
+  const changed = store.snapshot();
+  const replacement = changed.sections.find((s) => s.binary);
+  assert.deepEqual(changed.cycle.changes.matches[replacement.id], {
+    previousId: original.id,
+    kind: "modified",
+  });
+  await store.cycleAction("pass.restart");
+  assert.equal(
+    store.snapshot().cycle.changes.matches[replacement.id].kind,
+    "unchanged",
+  );
+});
+test("matching many hunks in one file uses a bounded number of line reads per hunk", () => {
+  let reads = 0;
+  function version(label) {
+    return {
+      sections: Array.from({ length: 400 }, (_, i) => ({
+        id: label + i,
+        path: "index.ts",
+        get lines() {
+          reads++;
+          return [
+            { type: "remove", old: 12 * i + 1, text: "old " + i },
+            { type: "add", old: null, text: i % 2 ? "same" : label },
+          ];
+        },
+      })),
+    };
+  }
+  const { matches, removed } = matchSections(version("a"), version("b"));
+  assert.equal(Object.keys(matches).length, 400);
+  assert.deepEqual(matches.b0, { previousId: "a0", kind: "modified" });
+  assert.deepEqual(matches.b1, { previousId: "a1", kind: "unchanged" });
+  assert.deepEqual(removed, []);
+  assert.ok(reads < 8000, `Read hunk lines ${reads} times for 800 hunks`);
 });
 test("manual plans survive capture and agent replacements remain proposals", async (t) => {
   const root = await fixture(t);

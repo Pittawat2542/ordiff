@@ -1,26 +1,38 @@
 import { runFile } from "./processes.js";
-import {
-  realpath,
-  lstat,
-  readFile,
-  readlink,
-  open,
-  mkdtemp,
-  writeFile,
-  rm,
-} from "node:fs/promises";
+import { realpath, lstat, mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { createHash } from "node:crypto";
-import {
-  describeFile,
-  fileFormat,
-  originalRevision,
-  workingFile,
-} from "./files.js";
+import { describeFile, originalRevision, workingFile } from "./files.js";
 import { expandHomePath } from "./directories.js";
 
 const exec = runFile;
+const maxChangedFiles = 500;
+const statusArgs = [
+  "status",
+  "--porcelain=v2",
+  "--no-renames",
+  "-z",
+  "--untracked-files=all",
+];
+
+// mW includes staged modes on core.fileMode=false filesystems. Disabling
+// renames gives one NUL-delimited record per path, including embedded spaces
+// and newlines. Unmerged entries have an extra mode and blob ID.
+function* workingEntries(inventory, limit) {
+  for (const row of inventory.split("\0", limit)) {
+    if (row.startsWith("? ")) {
+      yield { path: row.slice(2) };
+      continue;
+    }
+    const match = row.startsWith("u ")
+      ? /^u \S+ \S+ \d+ \d+ \d+ (\d+) \S+ \S+ \S+ (.*)$/s.exec(row)
+      : /^1 \S+ \S+ \d+ \d+ (\d+) \S+ \S+ (.*)$/s.exec(row);
+    if (match) yield { path: match[2], mode: match[1] };
+  }
+}
+
+/** @param {string} value Serialize structured inputs before hashing. */
 export const hash = (value) =>
   createHash("sha256").update(value).digest("hex").slice(0, 24);
 async function git(path, args) {
@@ -80,11 +92,18 @@ function parsePatch(path, patch) {
   let current, oldLine, newLine;
   for (const row of patch.split("\n")) {
     const match = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(row);
-    if (match) {
+    if (row.startsWith("diff --git ")) {
+      // A type change can be a delete and an add in one Git response.
+      current = null;
+    } else if (match) {
       oldLine = Number(match[1]);
       newLine = Number(match[2]);
       current = { header: row, lines: [] };
       result.push(current);
+    } else if (current?.lines.length && row.startsWith("\\ ")) {
+      // Git localizes this marker. It qualifies the preceding source line
+      // (both sides on context) and never consumes a line number.
+      current.lines.at(-1).noNewline = true;
     } else if (current && [" ", "-", "+"].includes(row[0])) {
       const type =
         row[0] === "+" ? "add" : row[0] === "-" ? "remove" : "context";
@@ -97,6 +116,20 @@ function parsePatch(path, patch) {
       });
     }
   }
+  // Git writes two patches for a type change. A byte-for-byte comparison
+  // produces no replacement hunk when only the type differs.
+  if (
+    result.length === 2 &&
+    /^deleted file mode /m.test(patch) &&
+    /^new file mode /m.test(patch)
+  )
+    return [
+      section(
+        path,
+        "File type changed",
+        result.flatMap((item) => item.lines),
+      ),
+    ];
   if (result.length)
     return result.map((item) => section(path, item.header, item.lines));
   if (patch.trim()) {
@@ -111,33 +144,18 @@ function parsePatch(path, patch) {
       section(
         path,
         binary ? "Binary file changed" : "File metadata changed",
-        [{ type: "context", text: detail, old: null, new: null }],
+        detail
+          .split("\n")
+          .map((text) => ({ type: "context", text, old: null, new: null })),
         { binary },
       ),
     ];
   }
   return [];
 }
-async function addedFile(root, path) {
-  const filename = join(root, path);
-  const stat = await lstat(filename);
-  if (stat.isSymbolicLink())
-    return [
-      section(path, "New symbolic link", [
-        { type: "add", text: await readlink(filename), old: null, new: 1 },
-      ]),
-    ];
-  if (!stat.isFile()) return [];
-  const handle = await open(filename, "r");
-  let binary;
-  try {
-    const sample = Buffer.alloc(8192);
-    const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
-    binary = sample.subarray(0, bytesRead).includes(0);
-  } finally {
-    await handle.close();
-  }
-  if (binary || stat.size > 2 * 1024 * 1024)
+function addedFile(path, { revision, bytes }) {
+  const binary = bytes?.subarray(0, 8192).includes(0);
+  if (binary || revision.size > 2 * 1024 * 1024)
     return [
       section(
         path,
@@ -145,7 +163,7 @@ async function addedFile(root, path) {
         [
           {
             type: "context",
-            text: `${binary ? "Binary file" : "Text preview omitted: larger than 2 MiB"} (${stat.size.toLocaleString()} bytes).`,
+            text: `${binary ? "Binary file" : "Text preview omitted: larger than 2 MiB"} (${revision.size.toLocaleString()} bytes).`,
             old: null,
             new: null,
           },
@@ -153,8 +171,9 @@ async function addedFile(root, path) {
         { binary: true },
       ),
     ];
-  const rows = (await readFile(filename, "utf8")).split("\n");
-  if (rows.at(-1) === "") rows.pop();
+  const rows = bytes.toString("utf8").split("\n");
+  const noNewline = rows.at(-1) !== "";
+  if (!noNewline) rows.pop();
   const lines = rows.map((text, index) => ({
     type: "add",
     text,
@@ -162,6 +181,7 @@ async function addedFile(root, path) {
     new: index + 1,
     extra: false,
   }));
+  if (noNewline) lines.at(-1).noNewline = true;
   return [
     section(
       path,
@@ -255,14 +275,12 @@ async function readRepositoryOnce(
       before = bases[0];
     }
   }
-  const inventory = !after
-    ? await git(root, [
-        "status",
-        "--porcelain=v2",
-        "-z",
-        "--untracked-files=all",
-      ])
-    : "";
+  const inventory = !after ? await git(root, statusArgs) : "";
+  const gitModes = new Map();
+  for (const { path, mode } of workingEntries(inventory))
+    if (["100644", "100755", "120000"].includes(mode)) gitModes.set(path, mode);
+  const captureWorking = (path) =>
+    workingFile(root, path, { captureLink: true, gitMode: gitModes.get(path) });
   const untracked = after
     ? []
     : (await git(root, ["ls-files", "--others", "--exclude-standard", "-z"]))
@@ -281,18 +299,25 @@ async function readRepositoryOnce(
     .split("\0")
     .filter(Boolean);
   const paths = [...new Set([...tracked, ...untracked])].sort();
-  if (paths.length > 500)
+  if (paths.length > maxChangedFiles)
     throw new Error(
-      "This working tree has more than 500 changed files. Narrow the changes before opening it in Ordiff.",
+      `This working tree has more than ${maxChangedFiles} changed files. Narrow the changes before opening it in Ordiff.`,
     );
-  const sections = [];
+  const sections = [],
+    files = [];
+  let capturedBytes = 0;
   for (const path of paths) {
-    if ((!head && !after) || untracked.includes(path)) {
+    const original = await originalRevision(root, path, before);
+    let working = null;
+    if (!after) {
       try {
-        sections.push(...(await addedFile(root, path)));
+        working = await captureWorking(path);
       } catch (error) {
-        if (error.code !== "ENOENT") throw error;
+        if (![403, 404].includes(error.status)) throw error;
       }
+    }
+    if ((!head && !after) || untracked.includes(path)) {
+      if (working) sections.push(...addedFile(path, working));
     } else
       sections.push(
         ...parsePatch(
@@ -311,40 +336,13 @@ async function readRepositoryOnce(
           ]),
         ),
       );
-  }
-  const previews = new Map();
-  for (const item of sections) {
-    if (!item.binary && fileFormat(item.path).kind === "unsupported") continue;
-    if (!previews.has(item.path))
-      previews.set(
-        item.path,
-        await describeFile(root, item.path, before, after),
-      );
-    const file = previews.get(item.path);
-    if (file) {
-      item.file = file;
-      if (item.binary)
-        item.id = `hunk-${hash(JSON.stringify([item.id, file.before?.hash, file.after?.hash]))}`;
-    }
-  }
-  const files = [];
-  let capturedBytes = 0;
-  for (const path of paths) {
-    const original = await originalRevision(root, path, before);
-    let working = null;
-    if (after) working = await originalRevision(root, path, after);
-    else {
-      try {
-        working = (await workingFile(root, path)).revision;
-      } catch (error) {
-        if (![403, 404].includes(error.status)) throw error;
-      }
-    }
     const file = {
       id: `file-${hash(path)}`,
       path,
       before: original,
-      after: working,
+      after: after
+        ? await originalRevision(root, path, after)
+        : (working?.revision ?? null),
       beforeText: null,
       afterText: null,
     };
@@ -365,23 +363,13 @@ async function readRepositoryOnce(
             env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
           })
         ).stdout;
-      else {
-        const current = await workingFile(root, path);
-        if (current.revision.hash !== revision.hash)
-          throw Object.assign(
-            new Error("Files are still changing. Refresh again."),
-            { status: 409 },
-          );
-        bytes = current.bytes;
-      }
+      else bytes = working.bytes;
       if (bytes && !bytes.includes(0)) {
         file[`${side}Text`] = bytes.toString("utf8");
         capturedBytes += bytes.length;
       }
     }
     files.push(file);
-    for (const section of sections.filter((s) => s.path === path))
-      section.fileId = file.id;
   }
   // Build text hunks from exactly the bytes used by context and line anchors.
   const temporary = await mkdtemp(join(tmpdir(), "ordiff-snapshot-"));
@@ -432,24 +420,39 @@ async function readRepositoryOnce(
         patch = error.stdout;
       }
       if (!patch.trim()) continue;
-      const replacements = parsePatch(file.path, patch).map((s) => ({
-        ...s,
-        fileId: file.id,
-        ...(relevant[0]?.file ? { file: relevant[0].file } : {}),
-      }));
+      const replacements = parsePatch(file.path, patch);
       const start = sections.findIndex((s) => s.path === file.path);
       if (start >= 0) sections.splice(start, relevant.length, ...replacements);
     }
   } finally {
     await rm(temporary, { recursive: true, force: true });
   }
+  // The temporary text files have no Git permissions or type information.
+  // Bind those to each hunk after rebuilding it from the captured bytes.
+  for (const file of files) {
+    const modes = {
+      before: file.before?.mode ?? null,
+      after: file.after?.mode ?? null,
+    };
+    const preview = describeFile(file, before, after);
+    const link = modes.before === "120000" || modes.after === "120000";
+    for (const item of sections.filter((s) => s.path === file.path)) {
+      item.fileId = file.id;
+      if (preview && (item.binary || preview.kind !== "unsupported"))
+        item.file = preview;
+      // A link replacing a binary (or vice versa) has only one text side.
+      if (item.binary || link)
+        item.id = `hunk-${hash(JSON.stringify([item.id, file.before?.hash, file.after?.hash]))}`;
+      if (
+        [modes.before, modes.after].some((mode) => mode && mode !== "100644")
+      ) {
+        item.modes = modes;
+        item.id = `hunk-${hash(JSON.stringify([item.id, modes]))}`;
+      }
+    }
+  }
   if (!after) {
-    const endInventory = await git(root, [
-      "status",
-      "--porcelain=v2",
-      "-z",
-      "--untracked-files=all",
-    ]);
+    const endInventory = await git(root, statusArgs);
     const endHead = (
       await git(root, ["rev-parse", "--verify", "HEAD"]).catch(() => "")
     ).trim();
@@ -462,7 +465,7 @@ async function readRepositoryOnce(
       if (!file.after) continue;
       let current;
       try {
-        current = await workingFile(root, file.path);
+        current = await captureWorking(file.path);
       } catch (error) {
         if ([403, 404].includes(error.status))
           throw Object.assign(
@@ -471,7 +474,10 @@ async function readRepositoryOnce(
           );
         throw error;
       }
-      if (current.revision.hash !== file.after.hash)
+      if (
+        current.revision.hash !== file.after.hash ||
+        current.revision.mode !== file.after.mode
+      )
         throw Object.assign(
           new Error("Files are still changing. Refresh again."),
           { status: 409, code: "SNAPSHOT_MOVED" },
@@ -479,14 +485,19 @@ async function readRepositoryOnce(
     }
   }
   const version = hash(
-    JSON.stringify([
-      root,
-      comparison,
-      before,
-      after,
-      sections.map((item) => [item.id, item.file]),
-      files.map((f) => [f.path, f.before, f.after]),
-    ]),
+    JSON.stringify(
+      [
+        root,
+        comparison,
+        before,
+        after,
+        sections.map((item) => [item.id, item.file]),
+        files.map((f) => [f.path, f.before, f.after]),
+      ],
+      (key, value) =>
+        // Regular, non-executable files keep the v0.4 snapshot identity.
+        key === "mode" && value === "100644" ? undefined : value,
+    ),
   );
   return {
     version,
@@ -578,36 +589,32 @@ export async function sourceSignature(snapshot) {
       spec.kind === "branch"
         ? [spec.baseRef, spec.headRef]
         : [spec.beforeRef, spec.afterRef];
-    return hash(
-      await Promise.all(
-        refs.map((ref) =>
-          git(root, [
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            `${ref}^{commit}`,
-          ]),
-        ),
+    const tips = await Promise.all(
+      refs.map((ref) =>
+        git(root, [
+          "rev-parse",
+          "--verify",
+          "--end-of-options",
+          `${ref}^{commit}`,
+        ]),
       ),
     );
+    return hash(JSON.stringify([root, spec, tips]));
   }
-  const status = await git(root, [
-    "status",
-    "--porcelain=v2",
-    "-z",
-    "--untracked-files=all",
-  ]);
+  // Include live paths even before the user activates a pending update.
+  // Porcelain v2 also detects a staged chmod without any filesystem write.
+  const status = await git(root, statusArgs);
   const head = await git(root, ["rev-parse", "--verify", "HEAD"]).catch(
     () => "",
   );
   const stats = [];
-  for (const file of snapshot.files || []) {
+  for (const { path } of workingEntries(status, maxChangedFiles)) {
     try {
-      const stat = await lstat(join(root, file.path));
-      stats.push([file.path, stat.size, stat.mtimeMs, stat.ctimeMs]);
+      const stat = await lstat(join(root, path));
+      stats.push([stat.mode, stat.size, stat.mtimeMs, stat.ctimeMs]);
     } catch {
-      stats.push([file.path, "missing"]);
+      stats.push(null);
     }
   }
-  return hash([status, head, stats]);
+  return hash(JSON.stringify([root, status, head, stats]));
 }

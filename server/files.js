@@ -1,5 +1,5 @@
 import { constants } from "node:fs";
-import { lstat, open } from "node:fs/promises";
+import { lstat, open, readlink } from "node:fs/promises";
 import {
   resolve,
   relative,
@@ -73,7 +73,7 @@ async function git(root, args, encoding = "utf8") {
     })
   ).stdout;
 }
-async function checkedPath(root, path) {
+async function checkedPath(root, path, captureLink = false) {
   const filename = resolve(root, path);
   const within = relative(root, filename);
   if (
@@ -83,10 +83,10 @@ async function checkedPath(root, path) {
     isAbsolute(within)
   )
     throw new FileError(403, "This file is outside the selected repository.");
-  let current = root;
+  let current = root,
+    stat;
   for (const part of within.split("/")) {
     current = resolve(current, part);
-    let stat;
     try {
       stat = await lstat(current);
     } catch (error) {
@@ -97,16 +97,31 @@ async function checkedPath(root, path) {
         );
       throw error;
     }
-    if (stat.isSymbolicLink())
+    if (stat.isSymbolicLink() && !(captureLink && current === filename))
       throw new FileError(
         403,
         "Symbolic link targets are not available for preview.",
       );
   }
-  return filename;
+  return { filename, stat };
 }
-export async function workingFile(root, path) {
-  const filename = await checkedPath(root, path);
+export async function workingFile(
+  root,
+  path,
+  { captureLink = false, gitMode } = {},
+) {
+  const { filename, stat: entry } = await checkedPath(root, path, captureLink);
+  // Only snapshot capture can request the final link's own bytes. Preview
+  // readers reject links at every component, including the leaf.
+  if (entry.isSymbolicLink()) {
+    const bytes = await readlink(filename, { encoding: "buffer" });
+    return {
+      bytes,
+      revision: { size: bytes.length, hash: digest(bytes), mode: "120000" },
+    };
+  }
+  if (!entry.isFile())
+    throw new FileError(404, "This change is not a regular file.");
   let handle;
   try {
     handle = await open(
@@ -127,11 +142,12 @@ export async function workingFile(root, path) {
       throw new FileError(404, "This change is not a regular file.");
     const bytes = stat.size <= MAX_FILE_BYTES ? await handle.readFile() : null;
     const after = await handle.stat();
-    const current = await lstat(await checkedPath(root, path));
+    const { stat: current } = await checkedPath(root, path);
     if (
       stat.ino !== current.ino ||
       stat.dev !== current.dev ||
       stat.size !== after.size ||
+      stat.mode !== after.mode ||
       stat.mtimeMs !== after.mtimeMs
     )
       throw new FileError(
@@ -143,6 +159,7 @@ export async function workingFile(root, path) {
       revision: {
         size: stat.size,
         hash: digest(bytes || `${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`),
+        mode: gitMode || (stat.mode & 0o100 ? "100755" : "100644"),
       },
     };
   } finally {
@@ -159,19 +176,13 @@ export async function originalRevision(root, path, head) {
     "--",
     `:(literal)${path}`,
   ]);
-  const match = /^(100644|100755) blob ([a-f0-9]+)\s+(\d+)\t/.exec(row);
-  return match ? { size: Number(match[3]), hash: match[2] } : null;
+  const match = /^(100644|100755|120000) blob ([a-f0-9]+)\s+(\d+)\t/.exec(row);
+  return match
+    ? { size: Number(match[3]), hash: match[2], mode: match[1] }
+    : null;
 }
-export async function describeFile(root, path, head, afterCommit = null) {
-  let after = null;
-  try {
-    after = afterCommit
-      ? await originalRevision(root, path, afterCommit)
-      : (await workingFile(root, path)).revision;
-  } catch (error) {
-    if (![403, 404].includes(error.status)) throw error;
-  }
-  const before = await originalRevision(root, path, head);
+export function describeFile({ path, before, after }, head, afterCommit) {
+  if (before?.mode === "120000" || after?.mode === "120000") return null;
   return before || after
     ? { ...fileFormat(path), base: head || null, afterCommit, before, after }
     : null;
@@ -295,7 +306,7 @@ export async function readMarkdownImage(
     path,
     side === "after" && source.afterCommit ? source.afterCommit : source.base,
   );
-  if (!original)
+  if (!original || original.mode === "120000")
     throw new FileError(
       404,
       "This image is not part of the repository snapshot. Refresh the diff.",
