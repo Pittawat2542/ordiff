@@ -1,6 +1,11 @@
 import "@testing-library/jest-dom/vitest";
 import { afterEach, beforeEach, vi } from "vitest";
-import { cleanup } from "@testing-library/react";
+import { cleanup, fireEvent, screen } from "@testing-library/react";
+
+export async function openRepositorySettings() {
+  fireEvent.click(await screen.findByRole("button", { name: /^Switch repository:/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Manage repositories…" }));
+}
 
 // jsdom has no EventSource; only the network boundary is replaced.
 class TestEventSource {

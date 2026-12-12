@@ -258,7 +258,6 @@ export function App() {
       review={review}
       searchRef={searchRef}
       navigate={navigate}
-      openRepository={() => openDialog("repository")}
       openMcp={() => openDialog("mcp")}
       openSummary={() => openDialog("summary")}
       closeNavigation={() => setNavOpen(false)}

@@ -10,7 +10,6 @@ export function Sidebar({
   review,
   searchRef,
   navigate,
-  openRepository,
   openMcp,
   openSummary,
   closeNavigation,
@@ -19,7 +18,6 @@ export function Sidebar({
   review: ReviewController;
   searchRef: RefObject<HTMLInputElement | null>;
   navigate: (action: ReviewAction) => void;
-  openRepository: () => void;
   openMcp: () => void;
   openSummary: () => void;
   closeNavigation: () => void;
@@ -84,26 +82,6 @@ export function Sidebar({
           <Icon name="close" />
         </Button>
       </div>
-      <Button
-        variant="unstyled"
-        className="repository"
-
-        aria-label="Repository settings"
-        title={workspace?.repo.path}
-        onClick={openRepository}
-      >
-        <span className="repository-icon">
-          <Icon name="repo" />
-        </span>
-        <span className="repository-copy">
-          <strong>{workspace?.repo.name || "No repository"}</strong>
-          <span>
-            <Icon name="branch" />
-            {mode === "demo" ? "Sample repository" : workspace?.repo.branch}
-          </span>
-        </span>
-        <Icon name="down" />
-      </Button>
       <div className="search-wrap">
         <Icon name="search" />
         <Input

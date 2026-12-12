@@ -9,6 +9,7 @@ import {
 import { expect, test, vi } from "vitest";
 import { App } from "../../src/App";
 import type { Workspace } from "../../src/types";
+import { openRepositorySettings } from "./setup";
 
 const repo: Workspace = {
   version: "v1",
@@ -76,9 +77,7 @@ test("folder browsing receives focus after the native dialog opens", async () =>
     ),
   );
   render(<App />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Repository settings" }),
-  );
+  await openRepositorySettings();
   expect(screen.getByRole("button", { name: "Browse folders" })).toHaveFocus();
 });
 
@@ -134,9 +133,7 @@ test("removing the last recent repository returns focus to browsing and hides th
     ),
   );
   render(<App />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Repository settings" }),
-  );
+  await openRepositorySettings();
   const remove = screen.getByRole("button", {
     name: "Remove current /repos/current from recent repositories",
   });
@@ -174,9 +171,7 @@ test("switcher removal and a failed recent open preserve current review progress
   fireEvent.click(
     await screen.findByRole("button", { name: /Mark reviewed & next/ }),
   );
-  fireEvent.click(
-    screen.getByRole("button", { name: "Repository settings" }),
-  );
+  await openRepositorySettings();
   const dialog = screen.getByRole("dialog", { name: "Open a repository" });
   expect(within(dialog).getByText("Current", { exact: true })).toBeVisible();
   fireEvent.click(
@@ -399,9 +394,7 @@ test("native selection arriving after the repository dialog is dismissed cannot 
     ),
   );
   render(<App />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Repository settings" }),
-  );
+  await openRepositorySettings();
   fireEvent.click(screen.getByRole("button", { name: "Browse folders" }));
   fireEvent.click(
     screen.getByRole("button", { name: "Close repository settings" }),
@@ -427,9 +420,7 @@ test("reopening a dismissed chooser permits a fresh action while an old native p
     ),
   );
   render(<App />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: "Repository settings" }),
-  );
+  await openRepositorySettings();
   Object.defineProperty(
     screen.getByRole("dialog", { name: "Open a repository" }),
     "getAnimations",
@@ -441,9 +432,7 @@ test("reopening a dismissed chooser permits a fresh action while an old native p
   fireEvent.click(
     screen.getByRole("button", { name: "Close repository settings" }),
   );
-  fireEvent.click(
-    screen.getByRole("button", { name: "Repository settings" }),
-  );
+  await openRepositorySettings();
   expect(screen.getByRole("button", { name: "Browse folders" })).toBeEnabled();
 });
 
@@ -526,6 +515,9 @@ test("toolbar repository switcher opens in place and only opens settings on requ
   ));
   render(<App />);
   const trigger = await screen.findByRole("button", { name: "Switch repository: current" });
+  expect(
+    screen.queryByRole("button", { name: "Repository settings" }),
+  ).not.toBeInTheDocument();
   fireEvent.click(trigger);
   const panel = screen.getByRole("group", { name: "Switch repository" });
   expect(trigger).toHaveAttribute("aria-controls", panel.id);

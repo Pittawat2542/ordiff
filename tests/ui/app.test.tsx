@@ -9,7 +9,7 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "../../src/App";
 import type { Workspace } from "../../src/types";
-import { emitRevision } from "./setup";
+import { emitRevision, openRepositorySettings } from "./setup";
 
 const repo: Workspace = {
   version: "git-v1",
@@ -483,7 +483,7 @@ test("connects Git, retains it after a failed connection, shows MCP setup, and d
   );
   fireEvent.click(screen.getByRole("button", { name: /Open repository/ }));
   await screen.findByRole("heading", { name: "All changes" });
-  fireEvent.click(screen.getByRole("button", { name: "Repository settings" }));
+  await openRepositorySettings();
   fireEvent.change(screen.getByRole("textbox", { name: "Repository path" }), {
     target: { value: "/bad" },
   });
@@ -500,7 +500,7 @@ test("connects Git, retains it after a failed connection, shows MCP setup, and d
     screen.getByRole("textbox", { name: "MCP client configuration" }),
   ).toHaveValue(JSON.stringify(config, null, 2));
   fireEvent.click(screen.getByRole("button", { name: "Close agent setup" }));
-  fireEvent.click(screen.getByRole("button", { name: "Repository settings" }));
+  await openRepositorySettings();
   fireEvent.click(screen.getByRole("button", { name: "Close repository" }));
   expect(
     await screen.findByRole("heading", { name: /Follow the change/ }),
@@ -972,7 +972,7 @@ test("changing repositories expires undo even when their diff version matches", 
   await screen.findByRole("heading", { name: "All changes" });
   fireEvent.click(screen.getByRole("button", { name: /Mark reviewed & next/ }));
   expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Repository settings" }));
+  await openRepositorySettings();
   fireEvent.change(screen.getByRole("textbox", { name: "Repository path" }), {
     target: { value: "/tmp/another-repo" },
   });
