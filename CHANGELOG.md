@@ -1,10 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2026-12-12
 
-### Preparing for 1.0
+### Changes
 
 - Follow a behavior across code, tests and docs with a visible review path, an expandable explanation and an orange selection indicator in both appearances.
+- Toggle the desktop sidebar beside the repository name or press **⌘/Ctrl+B**. Ordiff remembers the layout. Use **⌘/Ctrl+K** to reopen search and **Manage repositories…** in the switcher to access repository settings.
 - Review executable-bit and file-type changes alongside edits. Symlink changes show target text without opening the destination. Missing final newlines identify the affected side and count as changes between passes.
 - Restore the committed pass and its exact diff after an interrupted update. If the next capture exceeds the storage budget, keep reviewing the saved snapshot, clear historical source and retry.
 - Bind MCP publication to the displayed selection, revisions, instructions, pass and snapshot. Review a refreshed preview after conflicts. Recover published instructions after restarting and remove handoffs when access is revoked.
@@ -22,9 +23,9 @@ Quit Ordiff and its MCP clients. [Back up the data root and preserve your browse
 
 The five [MCP tools](docs/mcp.md) keep their inputs. Restart adapters and reload open browser tabs after updating. Older UI requests containing only IDs and an inclusion flag can no longer publish. Previously published batches retain their original text.
 
-### Candidate validation and limits
+### Verification and limitations
 
-The [local validation record](docs/development.md#performance-budgets) covers 141 core tests, 187 UI tests, clean installation, strict type checks, production builds, npm audits, accessibility scans and the rebuilt Apple Silicon bundle. Vite still reports large lazy PDF and ExcelJS chunks. The local app is ad-hoc signed. Developer ID signing, Apple notarization, hosted CI and the [manual desktop checklist](docs/desktop.md#manual-validation) remain release gates.
+The [local validation record](docs/development.md#performance-budgets) covers 141 core tests, 190 UI tests, clean installation, strict type checks, production builds, npm audits, accessibility scans and the rebuilt Apple Silicon bundle. Vite still reports large lazy PDF and ExcelJS chunks. The Mac download is ad-hoc signed and has no Apple notarization. Gatekeeper may block it. See the [manual desktop checklist](docs/desktop.md#manual-validation) for outstanding native checks.
 
 ## 0.4.0 — 2026-11-21
 

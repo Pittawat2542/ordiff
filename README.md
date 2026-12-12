@@ -2,7 +2,7 @@
 
 Review one behavior at a time, across files.
 
-The latest tagged release is **0.4.0**. This checkout includes unreleased changes for 1.0. Read the [release notes](CHANGELOG.md) and [upgrade and rollback steps](docs/desktop.md#upgrade-from-040-and-roll-back) before updating an existing installation.
+Get [Ordiff 0.5.0](https://github.com/Pittawat2542/ordiff/releases/tag/v0.5.0) for Apple Silicon or build from source. Read the [release notes](CHANGELOG.md) and [upgrade and rollback steps](docs/desktop.md#upgrade-from-040-and-roll-back) before updating an existing installation.
 
 Ordiff is a local Git review workspace. Open a checkout, inspect working changes, branch comparisons, or two commits, and optionally connect an agent through MCP to organize the changed hunks into an ordered reading path. Review decisions stay with you.
 
@@ -12,7 +12,7 @@ Ordiff is a local Git review workspace. Open a checkout, inspect working changes
 
 ### macOS desktop app
 
-On Apple Silicon with macOS 14 or later, build and verify a local desktop app.
+The Mac app requires Apple Silicon, macOS 14 or later and Git. The 0.5.0 ZIP is ad-hoc signed and has no Apple notarization. Gatekeeper may block the download. To build and verify a local copy, run the following commands in the checkout.
 
 ```sh
 npm ci

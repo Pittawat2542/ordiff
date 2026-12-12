@@ -1,6 +1,6 @@
 # Preparing an Ordiff release
 
-The latest tagged release is **0.4.0**. The 1.0 changes are unreleased. Keep builds local until a maintainer authorizes distribution. The [candidate checklist](#candidate-checklist) applies to source builds and Apple Silicon packages. Record the commit, lockfiles, host, results and outstanding checks with the release notes.
+[Ordiff 0.5.0](https://github.com/Pittawat2542/ordiff/releases/tag/v0.5.0) continues the 0.x series with a source release and an ad-hoc signed Apple Silicon ZIP. Keep builds local until a maintainer authorizes distribution. The [candidate checklist](#candidate-checklist) applies to source builds and Apple Silicon packages. Record the commit, lockfiles, host, results and outstanding checks with the release notes.
 
 ## Compatibility policy
 
@@ -18,7 +18,11 @@ Ordiff uses `MAJOR.MINOR.PATCH` and annotated `vMAJOR.MINOR.PATCH` tags. During 
 3. Confirm [Verify Ordiff](../.github/workflows/verify.yml) is green on the candidate. Pull requests and main pushes run tests, type checking, production builds and npm audits on Linux, plus an ad-hoc build and bundle tests on an [ARM64 macOS runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). CI has read-only repository access and no release credentials or upload step.
 4. On Apple Silicon, run `npm run desktop:build`, `npm run desktop:verify`, then `npm run desktop:benchmark`. Verification compares packaged resources to the checkout and current dist, stages an update in a temporary directory, checks signatures and exercises Git, MCP, offline handoffs, restart and shutdown. Always rebuild after source edits. Record [performance results](development.md#performance-budgets) on a quiet machine.
 5. Exercise the [native and accessibility checklist](desktop.md#manual-validation) in a disposable macOS account. Check a fresh install and a 0.4.0 upgrade with saved and unsent work. Record which checks need a person, actual hardware or credentials. Recheck any changed artifacts.
-6. For public macOS distribution use the signed path below. The local ad-hoc build can be blocked on a downloaded archive. Keep the source build instructions available and disclose the signing status of the actual download.
+6. Use the Developer ID and notarization process below for 1.0 distribution. The 0.5.0 download uses an ad-hoc signature and may be blocked by Gatekeeper. Keep the source build instructions available and disclose the signing status of the actual download.
+
+### 0.5.0 package verification
+
+Build from the tagged source with a clean npm configuration. The 0.5.0 build remapped the home and checkout paths using Rust's `--remap-path-prefix`. Before archiving, strip debug symbols only from the final app executable with `strip -S`, then reapply the ad-hoc signature to the app with `codesign --force --sign - --entitlements src-tauri/Entitlements.plist`. Keep compiler plugins unmodified. Rerun packaged verification and benchmarks, then archive with `ditto -c -k --sequesterRsrc --keepParent`. Verify the extracted app with `codesign --verify --deep --strict` and compare its contents with the tested bundle.
 
 ## Developer ID and notarization
 

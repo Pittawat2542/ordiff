@@ -108,10 +108,10 @@ On a quiet Apple Silicon Mac, rebuild, verify and run `npm run desktop:benchmark
 
 | Workload | Release target | Local result on 2026-12-12 |
 | --- | --- | --- |
-| Empty workspace, spawn to first workspace response, median of five | ≤300 ms | 58.8 ms |
-| Restore a saved plan over 40 untracked TypeScript files, median of five | ≤1,000 ms | 656.8 ms |
-| Open 500 untracked files including a 20,000-line diff, one capture | ≤10 s | 4.88 s |
-| Save 20 distinct decisions on that snapshot using `knownSnapshotId`, p95 | ≤200 ms and no retransmitted diff | 3.5 ms |
+| Empty workspace, spawn to first workspace response, median of five | ≤300 ms | 52.6 ms |
+| Restore a saved plan over 40 untracked TypeScript files, median of five | ≤1,000 ms | 485.9 ms |
+| Open 500 untracked files including a 20,000-line diff, one capture | ≤10 s | 4.62 s |
+| Save 20 distinct decisions on that snapshot using `knownSnapshotId`, p95 | ≤200 ms and no retransmitted diff | 1.7 ms |
 | Native process group idle, 300 s foreground and 300 s minimized | <1% of one core in each interval | Manual check pending |
 
 A separate three-file check measured the bundled Node process only. With one SSE subscriber it used 0.04 CPU seconds in 70 seconds. After disconnection and a two-second settling period, a 20-second trace recorded no Git launches and no measurable Node CPU delta. This excludes the native process, WebKit and child Git CPU. Follow the [macOS energy procedure](desktop.md#manual-validation) for the release measurement.
@@ -122,8 +122,8 @@ Scale regressions also check rejection of file 501 and exact wording in a 1,000-
 
 Test keyboard-only paths in both themes with reduced motion. At 390, 768, 1024, 1280 and 1440 px, move between gutter lines and sides, extend a range with Shift, comment on the selection, open the feedback rail or drawer and dismiss with Escape. Verify visible focus, return to the trigger, skip links, status announcements, horizontal overflow and zoom. Check that an incoming edit requires a fresh preview and that refresh focuses its text. Run axe on onboarding, an active checkout, sample review and cycle, feedback and prompt dialogs. Inspect incomplete findings manually, including contrast, and repeat with VoiceOver.
 
-On 2026-12-12, all 141 core and 187 UI tests passed on the working checkout with Node 26.15.0 and on clean npm installs with Node 22.13.0 and 24.22.2. Strict type checking, production builds, runtime and full npm audits, Cargo checking and three packaged tests passed. Vite warned about the lazy PDF and ExcelJS chunks. Installation reported deprecated transitive packages `lodash.isequal` and `whatwg-encoding`.
+On 2026-12-12, the 0.5.0 release build passed 141 core and 190 UI tests on a clean installation with Node 24.22.2. Strict type checking, the production build, both npm audits, three packaged tests and the benchmarks above passed. The extracted ZIP matched the tested app and passed strict signature verification. Vite warned about the lazy PDF and ExcelJS chunks. Installation reported deprecated transitive packages `lodash.isequal` and `whatwg-encoding`.
 
 Chromium exercised both appearances, all five line-selection widths, image comparison, mode and link changes, missing newlines and draft persistence. Targeted axe-core 4.14.1 WCAG A/AA scans reported no outstanding automated violations on the onboarding, active review, sample review, cycle dialog, feedback and prompt screens after label fixes. Playwright WebKit against the packaged backend restored a saved line comment, detected another tab's instruction edit, refreshed the preview, returned keyboard focus and swapped text in the utility window.
 
-Automated tests cover two-client publication on both HTTP routes, immutable batches and revocation. The interactive publication click was not performed. These checks leave [native window testing, VoiceOver, sleep/wake and process-group energy](desktop.md#manual-validation) open. CI still needs to run on the release commit.
+Automated tests cover two-client publication on both HTTP routes, immutable batches and revocation. The interactive publication click was not performed. These checks leave [native window testing, VoiceOver, sleep/wake and process-group energy](desktop.md#manual-validation) open. See [Verify Ordiff](https://github.com/Pittawat2542/ordiff/actions/workflows/verify.yml) for hosted results.
