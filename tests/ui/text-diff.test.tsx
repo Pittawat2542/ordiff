@@ -9,7 +9,7 @@ import {
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { EditorView } from "@codemirror/view";
 import { redo, undo } from "@codemirror/commands";
-import { App } from "../../src/App";
+import { loadRoute } from "../../src/routes";
 
 beforeEach(() => {
   history.replaceState(null, "", "/tools/text-diff");
@@ -23,6 +23,7 @@ beforeEach(() => {
 afterEach(() => history.replaceState(null, "", "/"));
 
 async function openUtility() {
+  const App = await loadRoute(window.location.pathname);
   const result = render(
     <StrictMode>
       <App />

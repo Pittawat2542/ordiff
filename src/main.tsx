@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { App } from "./App";
+import { loadRoute } from "./routes";
 import { installVisibilityHandling } from "./lib/visibility";
 import "@fontsource/ibm-plex-sans/latin-400.css";
 import "@fontsource/ibm-plex-sans/latin-500.css";
@@ -14,8 +14,18 @@ import "./motion.css";
 const stopVisibilityHandling = installVisibilityHandling();
 if (import.meta.hot) import.meta.hot.dispose(stopVisibilityHandling);
 
-createRoot(document.getElementById("root")!).render(
-  <StrictMode>
-    <App />
-  </StrictMode>,
+const root = createRoot(document.getElementById("root")!);
+void loadRoute(window.location.pathname).then(
+  (Page) =>
+    root.render(
+      <StrictMode>
+        <Page />
+      </StrictMode>,
+    ),
+  () =>
+    root.render(
+      <p role="alert">
+        Could not load Ordiff. <a href="">Reload</a>
+      </p>,
+    ),
 );
