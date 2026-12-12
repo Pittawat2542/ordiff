@@ -8,6 +8,13 @@ Ordiff is a local Git review workspace. Open a checkout, inspect working changes
 
 ![Ordiff's sample review connects a pipeline change to its UI, tests and docs. The expanded explanation describes the status and error fields in the diff.](docs/images/review-workspace.png)
 
+## Start here
+
+- [Run Ordiff](#run-locally) on macOS or in a browser.
+- [Choose a comparison](#choose-a-comparison) and [review changes](#review-changes) in your checkout.
+- [Build a feedback prompt](#turn-feedback-into-prompts) or [connect an agent](docs/mcp.md).
+- [Develop and test Ordiff](docs/development.md) or [prepare a release](docs/releases.md).
+
 ## Run locally
 
 ### macOS desktop app
@@ -37,9 +44,14 @@ npm ci
 npm run dev
 ```
 
-Open `http://127.0.0.1:5173`. The interface and local API share one Vite process. Choose **Browse folders**, enter a repository's local path, or choose **Try the sample review** to explore the workflow without connecting a checkout. Paths beginning with `~/` are supported.
+Open [http://127.0.0.1:5173](http://127.0.0.1:5173). The interface and local API share one Vite process. Choose **Browse folders**, enter a repository's local path, or choose **Try the sample review** to explore the workflow without connecting a checkout. Paths beginning with `~/` are supported.
 
-Ordiff reads the combined changes against HEAD: staged, unstaged, and non-ignored untracked files. Repositories without commits are supported. Git access is read-only; opening a repository or recording progress does not stage, commit, discard, or edit its files.
+### Try a review without a repository
+
+1. Choose **Try the sample review** on the welcome screen.
+2. Open a behavior and follow its steps across files. Mark one section reviewed and defer another. Look for the deferred section under **Needs another look**.
+3. Add a section comment and choose **Build prompt** to see how the comment and its code reference appear together. Sample feedback stays in this browser or WebView.
+4. Choose **Explore a review cycle** in the sample toolbar for a separate walkthrough with two passes, a deferred section, addressed line feedback and a proposed plan.
 
 ## Open and switch repositories
 
@@ -47,9 +59,21 @@ Ordiff reads the combined changes against HEAD: staged, unstaged, and non-ignore
 
 Click the repository name or press **⌘/Ctrl+Shift+K** to open the dropdown beneath the repository name. Search by name, branch, or path, then use the arrow keys and Enter to open a result. Each worktree has its own entry. A badge counts checkouts with updates, and incoming plans and feedback reports appear first in the switcher. Opening a row resumes its comparison, review pass, hunk, and draft. **Open update** opens a newer captured snapshot. Choose **Manage repositories…** to add a checkout or remove a recent entry.
 
+## Choose a comparison
+
+Open the comparison menu beside **Pass** in a repository review. Choose a mode, fill in any revision fields and select **Open comparison**. Ordiff reads Git without staging, committing, discarding or editing files.
+
+| To review | Choose | What appears in the diff |
+| --- | --- | --- |
+| Local edits before committing | **Working changes** | The combined result of staged, unstaged and non-ignored untracked changes against `HEAD`. Repositories without a first commit work too. |
+| Work on a feature branch | **Branch changes since merge-base** | From the common ancestor of **Base branch** and **Head branch** to the head branch tip. For example, use `main` as base and `feature` as head to exclude changes made only on `main` since the branches diverged. |
+| Two specific revisions | **Between commits** | From **Before commit** to **After commit**. Use commit IDs to keep the endpoints fixed as branches advance. |
+
+Both branch and commit comparisons exclude uncommitted edits. Ordiff uses local history and never fetches. If a remote branch is missing, fetch it in your Git client first. If Git finds no common ancestor or multiple merge bases, choose **Between commits** and supply the endpoints directly.
+
 ## Review changes
 
-1. Browse **All changes**, or connect an agent to create **Behaviors** with ordered sections. A behavior can span pipeline code, its UI consumer, tests, and documentation. Different hunks in one file remain independently reviewable.
+1. Browse **All changes**, use **Organize behaviors** to group sections yourself, or connect an agent to propose a reading order. A behavior can span pipeline code, its UI consumer, tests, and documentation. Different hunks in one file remain independently reviewable.
 2. Use the navigation panel to select a section. Global search finds filenames and code across the whole diff; the status filter works in both browsing and search. **Ungrouped changes** keeps sections outside the agent's plan visible.
 3. Use **Explanation** to read why the current section matters. Follow the steps above the diff to see how a change connects to other files. Under **Comment on**, choose **File** or **Section**. The review note below the diff also joins your feedback.
 4. Select **Mark reviewed & next** to record progress and find the next unreviewed section, including ungrouped changes. A reviewed section shows **Continue**; **Mark unreviewed** is a separate action.
@@ -63,6 +87,22 @@ Use **J / K** for next / previous section, **R** to mark reviewed or continue, *
 
 Click the sidebar button beside the repository name or press **⌘/Ctrl+B** to hide or show navigation on desktop. Ordiff remembers your choice. Searching with **⌘/Ctrl+K** reopens the sidebar. Below 1024px, navigation opens in a drawer without changing your desktop layout.
 
+## Complete review cycles
+
+![Ordiff's sample review-cycle walkthrough showing the current pass, a deferred section, and addressed line feedback awaiting human verification.](docs/images/review-cycle.png)
+
+A snapshot captures the diff at one point in time. A pass records your decisions on that snapshot. While a review is visible, Ordiff checks for changes. Choose **Changes available → Review update** to activate the new snapshot and start a fresh pass. Refreshing unchanged contents preserves your progress.
+
+Open **Pass · History** to revisit an earlier pass. **Since previous pass** shows added, modified, unchanged, and removed sections. Every new pass requires confirmation, including **Previously reviewed · Reconfirm** sections.
+
+Use the note button beside **Defer & next** to add an optional reason. Deferring puts the section in **Needs another look** without marking it reviewed. When the next section falls outside your filters, Ordiff clears them to show it. **Undo** restores the previous decision, reason and filters.
+
+### Inspect and comment on lines
+
+**Diff display** offers unified/split, wrapping, word highlighting, and display-only whitespace hiding. Expand source context by 20 lines or open a paginated full file with Before/After selection. Click a line gutter, then Shift-click to select a range and add precise feedback. Captured quotes remain available when historical source expires.
+
+Tab into the line numbers once per diff. Use **↑** and **↓** to move between lines, **←** and **→** to change sides, and **Shift + ↑/↓** to extend the selection. Choose **Skip to review controls** to bypass the code. Search combines file, behavior, feedback, review-state, and pass-change filters. Within a section, you can navigate the first 20,000 matches. Ordiff highlights up to 128 matches at a time.
+
 ## Turn feedback into prompts
 
 The **Feedback** panel holds multiple file and section comments, with **Change**, **Keep**, and **Note** labels to distinguish requests, things to preserve, and context. Text autosaves as you type. The panel sits beside the diff on wide screens and opens in a drawer below 1280px. **General instructions** holds direction for the whole task.
@@ -74,6 +114,8 @@ Choose **Build prompt** to select files. Open and addressed comments are include
 Feedback survives diff refreshes, repository switches, and review-progress resets. When a referenced section changes or disappears, its comment is flagged for rechecking and retains its original reference. Explicitly reassign it to the current section or turn it into a file comment. Feedback on files no longer in the diff remains editable and exportable in the builder, with a warning in the exported prompt.
 
 **Publish to MCP** makes a fixed copy available to a connected agent. If another window changes the approved text, revisions or review, choose **Refresh preview**, check the updated wording and publish again. After restarting, open **Build prompt → Published batch** and choose **Copy instruction**. Use **Review storage → Published feedback → Revoke access** to remove a handoff. Revocation cannot recall copies already read by an agent.
+
+After an agent reports a comment as **Addressed**, inspect the change and resolve or reopen the comment yourself. Editing a comment leaves published copies unchanged. You can finish reviewing every section and still have open feedback.
 
 ## Preview files
 
@@ -94,11 +136,11 @@ Changed binary files show **Original** and **Working tree** side by side. Each p
 
 Previews run locally and support files up to **25 MiB per revision**. XLSX displays up to 20 worksheets, 200 rows, and 50 columns per sheet; CSV displays up to 200 rows and 50 columns. Markdown previews show up to 500,000 characters, and DOC text up to 200,000 characters. Unsupported, damaged, or password-protected files show a fallback. Remote Markdown images remain placeholders, and documents are not sent to an external viewer.
 
-Visible reviews detect local changes and show **Changes available — Review update**. Activating an update creates a new pass; it never happens automatically. Stale previews show an explicit unavailable state instead of substituting newer bytes.
+If a file changes after capture, a stale preview may become unavailable. [Review the update](#complete-review-cycles) to see the new revision.
 
 ## Text diff utility
 
-Open **Text diff utility** from the welcome screen or toolbar utility actions (inside **More actions** on compact screens). It opens a separate tab at `http://127.0.0.1:5173/tools/text-diff`; you can also open that URL directly without selecting a repository.
+Open **Text diff utility** from the welcome screen or toolbar utility actions (inside **More actions** on compact screens). It opens in a separate tab or desktop window. During browser development, you can also open [the utility directly](http://127.0.0.1:5173/tools/text-diff) without selecting a repository.
 
 Paste or type into **Original** and **Modified** to see live, side-by-side differences, with changed lines and text highlighted. Both panes are editable and support undo/redo. Use **Swap**, **Clear both**, **Wrap lines**, and the previous/next change buttons to inspect the comparison. Wrapping starts enabled, and the panes stay side by side on narrow screens.
 
@@ -114,7 +156,7 @@ See [MCP setup and tool behavior](docs/mcp.md) for configuration, limits, and th
 
 The checkout registry and last selection live in `.ordiff/workspace.json` during development and `~/Library/Application Support/Ordiff/workspace.json` on macOS. The adjacent `reviews/` directory stores comparisons, passes, and published feedback. The `handoffs/` directory holds queued deliveries. Navigation, drafts, and appearance use the browser or desktop WebView’s local storage. **Close repository** returns to the chooser. You can reopen a checkout from its saved review.
 
-Review progress belongs to a comparison and review pass. Activating changed contents starts a fresh pass while retaining feedback and history; unchanged refreshes preserve progress. Agent plans provide a reading order, and marking a section reviewed records progress rather than certifying correctness.
+Saved comments and passes for real repositories survive restarts. Removing a recent entry hides the checkout and keeps its review data. See [storage and recovery](docs/development.md#review-storage-and-recovery) for backups and draft conflicts.
 
 If Ordiff reaches its storage limit, the saved review stays open. Choose **Manage storage → Clear historical source** to remove eligible historical source while retaining decisions and feedback. Choose **Retry scan**, then **Review update** when ready. If the capture still cannot fit, clear historical source in another checkout or narrow the diff. **Delete repository review data** also erases feedback and history.
 
@@ -131,21 +173,3 @@ npm run preview
 `npm test` runs core and UI tests. The production build includes strict TypeScript checking. Development and production preview both use port 5173, so run one at a time.
 
 See [the development guide](docs/development.md) for source layout, rendering packages, local interfaces, and verification.
-
-## Complete review cycles
-
-![Ordiff's sample review-cycle walkthrough showing the current pass, a deferred section, and addressed line feedback awaiting human verification.](docs/images/review-cycle.png)
-
-The comparison toolbar selects working changes, branch changes from a merge-base, or two commits. All refs are local or already fetched. The pass selector keeps prior reviews readable; **Since previous pass** shows added, modified, unchanged, and removed sections. Every new pass requires confirmation, including **Previously reviewed · Reconfirm** sections.
-
-Use the note button beside **Defer & next** to add an optional reason. Deferring puts the section in **Needs another look** without marking it reviewed. When the next section falls outside your filters, Ordiff clears them to show it. **Undo** restores the previous decision, reason and filters.
-
-**Diff display** offers unified/split, wrapping, word highlighting, and display-only whitespace hiding. Expand source context by 20 lines or open a paginated full file with Before/After selection. Click a line gutter, then Shift-click to select a range and add precise feedback. Captured quotes remain available when historical source expires.
-
-Tab into the line numbers once per diff. Use **↑** and **↓** to move between lines, **←** and **→** to change sides, and **Shift + ↑/↓** to extend the selection. Choose **Skip to review controls** to bypass the code. Search combines file, behavior, feedback, review-state, and pass-change filters. Within a section, you can navigate the first 20,000 matches. Ordiff highlights up to 128 matches at a time.
-
-Feedback has independent intent and status. Publish an immutable MCP batch from **Build prompt**, copy its instruction, and ask your agent to report outcomes. Addressed feedback awaits human verification; only you resolve it. Later edits never alter a published batch. Review completion and unresolved feedback counts remain separate.
-
-**Organize behaviors** supports manual groups, ordering, explanations, and overlapping membership. Incoming replacement plans require preview and acceptance. **Review storage** shows local usage and cleanup controls. Backend storage preserves real-repository comments and passes across browser or desktop restart; sample feedback stays browser-local. See [recovery and retention](docs/development.md#review-storage-and-recovery).
-
-The sample toolbar also offers **Explore a review cycle**, an isolated walkthrough with two passes, a deferred section, addressed line feedback, and a plan proposal.
