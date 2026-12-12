@@ -2,6 +2,8 @@ import type { DiffSection, PreviewKind } from "../types";
 
 export const MAX_PREVIEW_BYTES = 25 * 1024 * 1024;
 export function previewKind(section: DiffSection): PreviewKind {
+  if (section.modes?.before === "120000" || section.modes?.after === "120000")
+    return "unsupported";
   if (section.file) return section.file.kind;
   if (/\.(md|markdown)$/i.test(section.path)) return "markdown";
   if (/\.csv$/i.test(section.path)) return "csv";

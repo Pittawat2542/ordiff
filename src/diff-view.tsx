@@ -1,5 +1,5 @@
 import { ReviewScope } from "./lib/review-scope";
-import { lazy, memo, Suspense, useContext, useState } from "react";
+import { lazy, memo, Suspense, useContext, useEffect, useState } from "react";
 import {
   fileUrl,
   formatSize,
@@ -10,8 +10,31 @@ const FilePreview = lazy(() => import("./components/file-preview"));
 import { DiffText } from "./components/diff-text";
 import { Icon, roleIcons } from "./icons";
 import { changeCounts } from "./lib/diff";
+import { referencesFile } from "./lib/diff-lines";
 import { Button } from "./components/ui/button";
-import type { DiffSection, FeedbackAnchor, FeedbackComment } from "./types";
+import type {
+  DiffSection,
+  FeedbackAnchor,
+  FeedbackComment,
+  GitMode,
+} from "./types";
+
+function modeLabel(mode: GitMode) {
+  const names = {
+    "100644": "regular file",
+    "100755": "executable",
+    "120000": "symbolic link",
+  };
+  return `${mode} (${names[mode]})`;
+}
+
+function fileMode({ before, after }: NonNullable<DiffSection["modes"]>) {
+  if (!before && after) return `Added ${modeLabel(after)}`;
+  if (before && !after) return `Deleted ${modeLabel(before)}`;
+  if (!before || !after) return "";
+  if (before === after) return modeLabel(before);
+  return `${modeLabel(before)} → ${modeLabel(after)}`;
+}
 
 export function ChangeCounts({ sections }: { sections: DiffSection[] }) {
   const count = changeCounts(sections);
@@ -32,14 +55,19 @@ interface DiffViewProps {
   query?: string;
   comments?: FeedbackComment[];
   revealAnchor?: FeedbackAnchor | null;
+  onReveal?: () => void;
 }
 export const DiffView = memo(function DiffView(props: DiffViewProps) {
+  const { revealAnchor, onReveal } = props;
+  useEffect(() => {
+    if (revealAnchor) onReveal?.();
+  }, [revealAnchor, onReveal]);
   return (
     <ReviewScope.Provider value={props.scope || ""}>
-    <DiffPanel
-      key={`${props.section.id}:${props.version || "sample"}`}
-      {...props}
-    />
+      <DiffPanel
+        key={`${props.section.id}:${props.version || "sample"}`}
+        {...props}
+      />
     </ReviewScope.Provider>
   );
 });
@@ -61,9 +89,20 @@ function DiffPanel({
     section.file.after &&
     (section.binary || !["markdown", "csv", "unsupported"].includes(kind)),
   );
-  const [mode, setMode] = useState<"diff" | "preview">(
+  const [selectedMode, setMode] = useState<"diff" | "preview">(
     section.binary ? "preview" : "diff",
   );
+  const reveal =
+    revealAnchor?.startLine &&
+    revealAnchor.side &&
+    referencesFile(revealAnchor, section, version) &&
+    (!revealAnchor.sectionId || revealAnchor.sectionId === section.id)
+      ? revealAnchor
+      : null;
+  const mode = reveal ? "diff" : selectedMode;
+  useEffect(() => {
+    if (reveal) setMode("diff");
+  }, [reveal]);
   const [side, setSide] = useState<"before" | "after">(
     section.file?.after === null ? "before" : "after",
   );
@@ -86,44 +125,41 @@ function DiffPanel({
               <span>{section.path.slice(0, split + 1)}</span>
               <strong>{section.path.slice(split + 1)}</strong>
             </span>
+            <span className="diff-counts" hidden={section.binary}>
+              <ChangeCounts sections={[section]} />
+            </span>
           </div>
-          <span className="diff-counts" hidden={section.binary}>
-            <ChangeCounts sections={[section]} />
-          </span>
           {onAddComment && (
-            <Button
-              variant="link"
-              className="add-file-comment"
-              title="Add file comment"
-              aria-label="Add file comment"
-              onClick={() => onAddComment("file")}
-            >
-              <Icon name="comment" />
-              <span>Add comment</span>
-            </Button>
-          )}
-        </div>
-        <div className="hunk-heading">
-          <span>
-            <Icon name="code" />
-            <span>{section.symbol || "Changed section"}</span>
-          </span>
-          <span className="hunk-actions">
-            {section.language !== "Code" && <span>{section.language}</span>}
-            {onAddComment && (
+            <div className="comment-scope" role="group" aria-label="Comment on">
+              <span>
+                <Icon name="comment" />
+                Comment on
+              </span>
               <Button
-                variant="link"
-                title="Add section comment"
+                variant="unstyled"
+                title="Comment on this entire file"
+                aria-label="Add file comment"
+                onClick={() => onAddComment("file")}
+              >
+                File
+              </Button>
+              <Button
+                variant="unstyled"
+                title="Comment on this section"
                 aria-label="Add section comment"
                 onClick={() => onAddComment("section")}
               >
-                <Icon name="comment" />
-                <span>Comment on section</span>
+                Section
               </Button>
-            )}
-          </span>
+            </div>
+          )}
         </div>
       </div>
+      {section.modes && (
+        <div className="diff-display-bar file-mode">
+          File mode · {fileMode(section.modes)}
+        </div>
+      )}
       {canPreview && (
         <div className="file-view-toolbar">
           <div className="file-view-tabs" role="tablist" aria-label="File view">
@@ -165,6 +201,9 @@ function DiffPanel({
               </Button>
             ))}
           </div>
+          {(mode === "preview" || section.binary) && section.symbol && (
+            <span className="preview-symbol">{section.symbol}</span>
+          )}
           {mode === "preview" &&
             !compareVersions &&
             section.file?.before &&
@@ -196,7 +235,7 @@ function DiffPanel({
               href={download}
               download={section.path.split("/").at(-1)}
             >
-              Download <Icon name="arrow" />
+              <Icon name="download" /> Download
             </a>
           )}
         </div>
@@ -235,23 +274,25 @@ function DiffPanel({
             query={query}
             expanded={expanded}
             comments={comments}
-            revealAnchor={revealAnchor}
+            revealAnchor={reveal}
           />
         )}
       </div>
-      {mode === "diff" && allLines.some((line) => line.extra) && (
-        <div className="diff-card-footer">
-          <Button
-            variant="unstyled"
-            className="context-button"
-            aria-expanded={expanded}
-            onClick={onToggleContext}
-          >
-            <Icon name="code" />
-            {expanded ? "Hide extra context" : "Show surrounding context"}
-          </Button>
-        </div>
-      )}
+      {mode === "diff" &&
+        onToggleContext &&
+        allLines.some((line) => line.extra) && (
+          <div className="diff-card-footer">
+            <Button
+              variant="unstyled"
+              className="context-button"
+              aria-expanded={expanded}
+              onClick={onToggleContext}
+            >
+              <Icon name={expanded ? "up" : "down"} />
+              {expanded ? "Hide extra context" : "Show surrounding context"}
+            </Button>
+          </div>
+        )}
     </article>
   );
 }
@@ -276,7 +317,14 @@ function FileComparison({ section, version }: DiffViewProps) {
                 {version && revision.size <= MAX_PREVIEW_BYTES && (
                   <a
                     className="file-download"
-                    href={fileUrl(section.id, version, side, undefined, undefined, scope)}
+                    href={fileUrl(
+                      section.id,
+                      version,
+                      side,
+                      undefined,
+                      undefined,
+                      scope,
+                    )}
                     download={section.path.split("/").at(-1)}
                     aria-label={
                       original
@@ -284,7 +332,7 @@ function FileComparison({ section, version }: DiffViewProps) {
                         : "Download working tree file"
                     }
                   >
-                    Download <Icon name="arrow" />
+                    <Icon name="download" /> Download
                   </a>
                 )}
               </div>

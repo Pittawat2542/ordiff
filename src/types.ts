@@ -48,9 +48,11 @@ export type PreviewKind =
   | "audio"
   | "video"
   | "unsupported";
+export type GitMode = "100644" | "100755" | "120000";
 export interface FileRevision {
   size: number;
   hash: string;
+  mode?: GitMode;
 }
 export interface FilePreview {
   kind: PreviewKind;
@@ -66,10 +68,12 @@ export interface DiffLine {
   old: number | null;
   new: number | null;
   extra?: boolean;
+  noNewline?: boolean;
 }
 
 export interface DiffSection {
   fileId?: string;
+  modes?: { before: GitMode | null; after: GitMode | null };
   id: string;
   path: string;
   role: string;
@@ -115,6 +119,8 @@ export interface Workspace extends ReviewDataset {
   files?: {
     id: string;
     path: string;
+    before?: FileRevision | null;
+    after?: FileRevision | null;
     beforeTextAvailable?: boolean;
     afterTextAvailable?: boolean;
   }[];

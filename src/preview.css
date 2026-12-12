@@ -1,5 +1,5 @@
 :root {
-  --syntax-keyword: #843f99;
+  --syntax-keyword: #9e3800;
   --syntax-string: #256742;
   --syntax-function: #215f9a;
   --syntax-number: #8a4b16;
@@ -7,33 +7,33 @@
   --syntax-type: #186565;
 }
 :root[data-theme="dark"] {
-  --syntax-keyword: #d2a6f7;
+  --syntax-keyword: #ffa25a;
   --syntax-string: #a4d5a3;
   --syntax-function: #97caff;
   --syntax-number: #f2c48d;
   --syntax-attribute: #f1b8a2;
   --syntax-type: #8bd3d0;
 }
-:is(.diff-code, .prose-preview)
+:is(.diff-code, .split-code, .prose-preview)
   :is(.token-keyword, .token-selector-tag, .token-meta, .token-link) {
   color: var(--syntax-keyword);
 }
-:is(.diff-code, .prose-preview) :is(.token-keyword, .token-type) {
+:is(.diff-code, .split-code, .prose-preview) :is(.token-keyword, .token-type) {
   font-weight: 500;
 }
-:is(.diff-code, .prose-preview)
+:is(.diff-code, .split-code, .prose-preview)
   :is(.token-string, .token-regexp, .token-template-variable, .token-addition) {
   color: var(--syntax-string);
 }
-:is(.diff-code, .prose-preview)
+:is(.diff-code, .split-code, .prose-preview)
   :is(.token-title, .token-function, .token-section) {
   color: var(--syntax-function);
 }
-:is(.diff-code, .prose-preview)
+:is(.diff-code, .split-code, .prose-preview)
   :is(.token-number, .token-literal, .token-symbol, .token-bullet) {
   color: var(--syntax-number);
 }
-:is(.diff-code, .prose-preview)
+:is(.diff-code, .split-code, .prose-preview)
   :is(
     .token-attr,
     .token-attribute,
@@ -43,7 +43,7 @@
   ) {
   color: var(--syntax-attribute);
 }
-:is(.diff-code, .prose-preview)
+:is(.diff-code, .split-code, .prose-preview)
   :is(
     .token-built_in,
     .token-type,
@@ -53,21 +53,34 @@
   ) {
   color: var(--syntax-type);
 }
-:is(.diff-code, .prose-preview)
+:is(.diff-code, .split-code, .prose-preview)
   :is(.token-comment, .token-quote, .token-doctag) {
   color: var(--muted);
   font-style: italic;
 }
-:is(.diff-code, .prose-preview) :is(.token-punctuation, .token-operator) {
+:is(.diff-code, .split-code, .prose-preview)
+  :is(.token-punctuation, .token-operator) {
   color: var(--secondary);
 }
 .file-view-toolbar {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
-  gap: 10px;
-  padding: 10px 16px;
-  border-block-end: 1px solid var(--border);
+  gap: 8px;
+  padding: 6px 16px;
+  border-block-end: 1px solid var(--hairline);
+}
+.preview-symbol {
+  flex: 1;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+  color: var(--secondary);
+  font: 12px/1.5 var(--font-code);
+}
+@container diff (max-width: 600px) {
+  .preview-symbol {
+    display: none;
+  }
 }
 .file-view-tabs {
   display: inline-flex;
@@ -237,7 +250,7 @@
   min-inline-size: 80px;
   min-block-size: 32px;
   padding: 4px 8px;
-  border: 1px solid var(--border);
+  border: 1px solid var(--control-border);
   border-radius: calc(var(--radius-control) - 2px);
   background: var(--surface);
   color: var(--text);
@@ -393,7 +406,7 @@
 }
 .prose-preview input[type="checkbox"] {
   margin-inline-end: 7px;
-  accent-color: var(--accent);
+  accent-color: var(--accent-edge);
 }
 .markdown-image-placeholder {
   display: inline-flex;

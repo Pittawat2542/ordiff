@@ -114,6 +114,8 @@ const shortcutGroups = [
       ["Next / previous section", "J", "K"],
       ["Mark reviewed and continue", "R"],
       ["Defer and continue", "D"],
+      ["Move between lines in the diff gutter", "↑", "↓"],
+      ["Switch diff sides in the gutter", "←", "→"],
       ["Extend a line selection from the diff gutter", "Shift + ↑", "Shift + ↓"],
       ["Show keyboard shortcuts", "?"],
     ],
