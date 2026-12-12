@@ -39,17 +39,22 @@ export async function cycleRoute(store, request, url, body, reply) {
       },
       workspace,
     );
+    const revision = store.revision;
+    const updated = await store.checkoutSnapshot(
+      workspace.repositoryId,
+      workspace.comparisonId,
+    );
+    // A version identifies immutable sections and file revisions. Keep the
+    // full response for clients without that snapshot, including older builds.
+    const { version, groups, planStatus, cycle } = updated;
     reply(200, {
       result: value,
       repositories: store.repositories,
       importErrors: store.importErrors,
-      revision: store.revision,
-      workspace: publicWorkspace(
-        await store.checkoutSnapshot(
-          workspace.repositoryId,
-          workspace.comparisonId,
-        ),
-      ),
+      revision,
+      ...(body.knownSnapshotId === version
+        ? { reviewUpdate: { version, groups, planStatus, cycle } }
+        : { workspace: publicWorkspace(updated) }),
     });
     return true;
   };

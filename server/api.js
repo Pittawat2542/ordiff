@@ -21,11 +21,14 @@ function reply(response, status, data) {
 async function readJson(request) {
   if (!request.headers["content-type"]?.startsWith("application/json"))
     throw new Error("Use application/json for this request.");
+  // A request chunk can end inside a UTF-8 sequence.
+  request.setEncoding("utf8");
   let body = "";
+  let size = 0;
   for await (const chunk of request) {
+    size += Buffer.byteLength(chunk);
+    if (size > 1024 * 1024) throw new Error("Request is too large.");
     body += chunk;
-    if (Buffer.byteLength(body) > 1024 * 1024)
-      throw new Error("Request is too large.");
   }
   try {
     return JSON.parse(body || "{}");
@@ -42,31 +45,48 @@ export function createApi({
     .then(() => store.restore())
     .then(() => store.importHandoffs());
   ready.catch(() => {});
-  let clients = 0,
-    timer,
+  const clients = new Set();
+  let timer,
     scanning = false,
+    failedComparison = null,
     signature = "",
     lastFull = 0,
     nextScan = 0;
   async function scan() {
-    if (scanning || !clients || !store.snapshot() || Date.now() < nextScan)
+    if (scanning || !clients.size || Date.now() < nextScan) return;
+    const current = store.snapshot();
+    if (!current) {
+      failedComparison = null;
       return;
+    }
     scanning = true;
     const started = Date.now();
     try {
-      const current = store.snapshot(),
-        next = await sourceSignature(current);
-      if (next !== signature || Date.now() - lastFull >= 60000) {
+      const next = await sourceSignature(current);
+      if (
+        failedComparison ||
+        next !== signature ||
+        Date.now() - lastFull >= 60000
+      ) {
         await store.capture("detector", current);
         signature = next;
         lastFull = Date.now();
       }
+      failedComparison = null;
       nextScan =
         Date.now() +
         Math.min(60000, Math.max(5000, (Date.now() - started) * 2));
-    } catch {
-      nextScan =
-        Date.now() + 30000; /* Manual refresh exposes actionable errors. */
+    } catch (error) {
+      if (error?.code === "WORKSPACE_CHANGED") return;
+      nextScan = Date.now() + 30000;
+      // Transient scan failures do not advance the workspace revision.
+      if (failedComparison !== current.comparisonId) {
+        failedComparison = current.comparisonId;
+        // Storage pressure is a persistent workspace warning with a retry
+        // path. Avoid covering it with a generic scan failure toast.
+        if (error.code === "STORAGE_LIMIT") return;
+        for (const notify of clients) notify(undefined, "scan-failed", current);
+      }
     } finally {
       scanning = false;
     }
@@ -116,20 +136,28 @@ export function createApi({
           revision,
           type = "workspace-updated",
           target = store.snapshot(),
+          clientMutationId,
         ) =>
           response.write(
-            `data: ${JSON.stringify({ revision, type, repositoryId: target?.repositoryId, comparisonId: target?.comparisonId, ...(type === "checkout-activity" ? { repositories: store.repositories } : {}) })}\n\n`,
+            `data: ${JSON.stringify({
+              revision,
+              type,
+              repositoryId: target?.repositoryId,
+              comparisonId: target?.comparisonId,
+              clientMutationId,
+              ...(type === "checkout-activity" ? { repositories: store.repositories } : {}),
+            })}\n\n`,
           );
         store.on("revision", notify);
         response.on("close", () => {
           store.off("revision", notify);
-          clients--;
-          if (!clients) {
+          clients.delete(notify);
+          if (!clients.size) {
             clearInterval(timer);
             timer = undefined;
           }
         });
-        clients++;
+        clients.add(notify);
         if (!timer) {
           nextScan = 0;
           timer = setInterval(scan, 5000);
@@ -216,6 +244,7 @@ export function createApi({
         return reply(response, 200, {
           revision: store.revision,
           workspace: publicWorkspace(store.snapshot()),
+          restoreError: store.restoreError,
           recentRepositories: store.recentRepositories,
           repositories: store.repositories,
           importErrors: store.importErrors,

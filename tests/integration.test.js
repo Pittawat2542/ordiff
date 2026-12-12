@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { mkdtemp, mkdir, writeFile, rm, realpath, symlink } from 'node:fs/promises';
+import { mkdtemp, mkdir, writeFile, rm, realpath, rename, symlink } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync, spawn } from 'node:child_process';
@@ -102,6 +102,72 @@ test('workspace events report revisions without rescanning Git and reject cross-
   await post('/api/refresh');
   assert.match(await read(), /data: \{"revision":2,/);
   assert.equal((await fetch(url + '/api/events', { headers: { 'Sec-Fetch-Site': 'cross-site' } })).status, 403);
+});
+
+test('subscribed clients hear about external edits without advancing the visible pass', async t => {
+  const { path, url, post } = await setup(t);
+  const { workspace: opened } = await (await post('/api/repository', { path })).json();
+  const response = await fetch(url + '/api/events', { signal: AbortSignal.timeout(10000) });
+  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => reader.cancel().catch(() => {}));
+  await reader.read(); // Initial workspace revision.
+  await writeFile(join(path, 'run.ts'), 'export const status = "updated";\n');
+  const event = await reader.read();
+  assert.match(event.value, /source-change-available/);
+  const { workspace } = await (await fetch(url + '/api/workspace')).json();
+  assert.equal(workspace.cycle.pass.id, opened.cycle.pass.id);
+  assert.equal(workspace.version, opened.version);
+  assert.notEqual(workspace.cycle.latestSnapshotId, opened.version);
+});
+
+test('subscribers get one warning per scan outage and can still refresh manually', async t => {
+  const { path, url, post, store } = await setup(t);
+  const { workspace, revision } = await (await post('/api/repository', { path })).json();
+  const { repositoryId, comparisonId } = workspace;
+  // Drive the real async detector through its retry delay without sleeping.
+  let scan;
+  const schedule = t.mock.method(globalThis, 'setInterval', (callback) => {
+    scan = callback;
+    return {};
+  });
+  const stream = await fetch(url + '/api/events', { signal: AbortSignal.timeout(10000) });
+  schedule.mock.restore();
+  const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => reader.cancel().catch(() => {}));
+  await reader.read(); // Initial workspace revision.
+  let now = Date.now();
+  t.mock.method(Date, 'now', () => now);
+  const tick = async () => {
+    now += 35000;
+    await scan();
+  };
+  const git = join(path, '.git'), offline = join(path, '.git-offline');
+  await rename(git, offline);
+  await tick();
+  await tick();
+  assert.equal(store.revision, revision);
+  await rename(offline, git);
+  await writeFile(join(path, 'run.ts'), 'export const status = "recovered";\n');
+  await tick();
+  assert.equal(store.revision, revision + 1);
+  await rename(git, offline);
+  await tick();
+  await rename(offline, git);
+  const refreshed = await (await post('/api/refresh', { repositoryId, comparisonId })).json();
+  assert.notEqual(refreshed.workspace.version, workspace.version);
+  assert.equal(refreshed.revision, revision + 2);
+  let messages = '';
+  while (!messages.includes('workspace-updated') || !messages.endsWith('\n\n')) {
+    const { done, value } = await reader.read();
+    assert.equal(done, false, 'The event stream closed before manual refresh');
+    messages += value;
+  }
+  const events = messages.trim().split('\n\n').map((line) => JSON.parse(line.slice('data: '.length)));
+  const warning = { type: 'scan-failed', repositoryId, comparisonId };
+  assert.deepEqual(events.filter((event) => event.type === 'scan-failed'), [warning, warning]);
+  assert.deepEqual(events.map((event) => event.type), [
+    'scan-failed', 'source-change-available', 'scan-failed', 'workspace-updated',
+  ]);
 });
 
 test('a real MCP stdio client can discover tools, read Git hunks, and send a plan to the same app', async t => {
@@ -248,4 +314,44 @@ test("a delayed review edit and preview use the checkout they were opened from",
     (await (await fetch(url + "/api/workspace")).json()).workspace,
     null,
   );
+});
+
+test('cycle events identify the acknowledged write without echoing its contents', async t => {
+  const { path, url, post } = await setup(t);
+  const { workspace } = await (await post('/api/repository', { path })).json();
+  const stream = await fetch(url + '/api/events', { signal: AbortSignal.timeout(10000) });
+  const reader = stream.body.pipeThrough(new TextDecoderStream()).getReader();
+  t.after(() => reader.cancel().catch(() => {}));
+  await reader.read();
+  const response = await post('/api/cycle', {
+    repositoryId: workspace.repositoryId,
+    comparisonId: workspace.comparisonId,
+    action: 'general',
+    input: { clientMutationId: 'local-save', text: 'private text', expectedRevision: 0 },
+  });
+  const { revision } = await response.json();
+  const event = JSON.parse((await reader.read()).value.slice('data: '.length));
+  assert.equal(event.revision, revision);
+  assert.equal(event.clientMutationId, 'local-save');
+  assert.ok(!JSON.stringify(event).includes('private text'));
+});
+
+test('cycle saves omit diff contents only when the client has that snapshot', async t => {
+  const { path, post } = await setup(t);
+  const { workspace } = await (await post('/api/repository', { path })).json();
+  const save = async (knownSnapshotId, expectedRevision) => (await post('/api/cycle', {
+    repositoryId: workspace.repositoryId,
+    comparisonId: workspace.comparisonId,
+    knownSnapshotId,
+    action: 'decision',
+    input: { passId: workspace.cycle.pass.id, sectionId: workspace.sections[0].id, status: 'reviewed', expectedRevision },
+  })).json();
+  const ack = await save(workspace.version, 0);
+  assert.equal(ack.reviewUpdate?.version, workspace.version);
+  assert.equal(ack.reviewUpdate.cycle.pass.decisions[workspace.sections[0].id].status, 'reviewed');
+  assert.equal(ack.reviewUpdate.sections, undefined);
+  assert.equal(ack.reviewUpdate.files, undefined);
+  assert.equal(ack.workspace, undefined);
+  const fallback = await save('unknown', 1);
+  assert.deepEqual(fallback.workspace.sections, workspace.sections);
 });

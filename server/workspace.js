@@ -11,6 +11,8 @@ export class WorkspaceStore extends EventEmitter {
   #plan = null;
   #recent = [];
   #registry = new Map();
+  #storageWarnings = new Map();
+  restoreError;
   importErrors = [];
   #queue = Promise.resolve();
   revision = 0;
@@ -28,7 +30,26 @@ export class WorkspaceStore extends EventEmitter {
     this.releaseLock = null;
   }
   snapshot() {
-    return this.#current ? this.reviews.decorate(this.#current) : null;
+    if (!this.#current) return null;
+    const current = this.reviews.decorate(this.#current);
+    const warning = this.#storageWarnings.get(current.comparisonId);
+    if (warning) current.cycle.storage.warning = warning;
+    return current;
+  }
+  async #captureSource(snapshot, activate = false) {
+    try {
+      return await this.reviews.capture(snapshot, activate);
+    } catch (error) {
+      if (
+        error.code === "STORAGE_LIMIT" &&
+        this.#current?.comparisonId === snapshot.comparisonId &&
+        !this.#storageWarnings.has(snapshot.comparisonId)
+      ) {
+        this.#storageWarnings.set(snapshot.comparisonId, error.message);
+        this.emit("revision", ++this.revision, "review-updated", this.#current);
+      }
+      throw error;
+    }
   }
   get recentRepositories() {
     return this.#recent.map((repo) => ({ ...repo }));
@@ -134,8 +155,9 @@ export class WorkspaceStore extends EventEmitter {
         raw = await readRepository(path, visible?.comparison);
         const oldLatest =
           visible && this.reviews.decorate(visible).cycle.latestSnapshotId;
-        await this.reviews.capture(raw, false);
-        if (visible && oldLatest !== raw.version) {
+        await this.#captureSource(raw);
+        const recovered = this.#storageWarnings.delete(raw.comparisonId);
+        if (visible && (recovered || oldLatest !== raw.version)) {
           this.emit("revision", ++this.revision, "snapshot-available", raw);
         }
       }
@@ -197,10 +219,9 @@ export class WorkspaceStore extends EventEmitter {
       data.snapshots[snapshot.version].evicted ||
       !pass
     ) {
-      const previousActive = data.activeSnapshotId;
-      await this.reviews.capture(snapshot, !pass);
-      // Bootstrapping another comparison must preserve the user's last comparison.
-      if (!pass && previousActive) data.activeSnapshotId = previousActive;
+      // An initial pass for another comparison must never replace the
+      // selected review, even between capture and the proposal commit.
+      await this.reviews.capture(snapshot, !pass, { preserveSelection: true });
     }
     const receipt = planReceipt(snapshot.version, groups);
     const proposal = await this.reviews.action(display, "plan.propose", {
@@ -328,31 +349,42 @@ export class WorkspaceStore extends EventEmitter {
       }
       if (!saved.path) return;
       if (saved.schemaVersion === 2 && saved.snapshotId) {
-        await this.reviews.load(saved.path);
+        // Review metadata commits the active pass and source together.
+        // workspace.json is a selection cache and may lag after a crash.
+        const data = await this.reviews.load(saved.path);
+        const active =
+          data.snapshots[data.activeSnapshotId] || data.snapshots[saved.snapshotId];
+        const comparisonId =
+          active?.comparisonId || this.#registry.get(saved.path)?.comparisonId;
         try {
-          this.#current = this.reviews.getSnapshot(
-            saved.path,
-            saved.snapshotId,
-          );
+          this.#current = await this.#savedSnapshot(saved.path, comparisonId);
         } catch (error) {
           if (![404, 410].includes(error.status)) throw error;
         }
         let fresh;
         try {
-          fresh = await readRepository(saved.path, saved.comparison);
+          fresh = await readRepository(
+            saved.path,
+            data.comparisons[comparisonId]?.spec || saved.comparison,
+          );
         } catch (error) {
           // A saved review can outlive its branch or checkout.
           if (!this.#current) throw error;
         }
         if (fresh) {
-          await this.reviews.capture(fresh, !this.#current);
-          this.#current ||= fresh;
+          try {
+            await this.#captureSource(fresh, !this.#current);
+            this.#current ||= fresh;
+          } catch (error) {
+            if (!this.#current || error.code !== "STORAGE_LIMIT") throw error;
+          }
         }
         this.#remember(this.#current, {
           comparison: this.#current.comparison,
           comparisonId: this.#current.comparisonId,
         });
         this.revision++;
+        if (saved.snapshotId !== this.#current.version) await this.persistIndex();
         return;
       }
       try {
@@ -374,6 +406,10 @@ export class WorkspaceStore extends EventEmitter {
         });
       }
     } catch (error) {
+      if (error.code === "STORAGE_LIMIT" && !this.#current) {
+        this.restoreError = error.message;
+        return;
+      }
       if (
         error.code !== "ENOENT" &&
         !/repository|directory/i.test(error.message)
@@ -477,6 +513,7 @@ export class WorkspaceStore extends EventEmitter {
         if (previousActive !== snapshot.version)
           await this.reviews.persist(data);
         await this.persistIndex();
+        this.restoreError = undefined;
       } catch (error) {
         data.activeSnapshotId = previousActive;
         this.#registry = registry;
@@ -525,7 +562,8 @@ export class WorkspaceStore extends EventEmitter {
       this.#current.repo.path,
       this.#current.comparison,
     );
-    snapshot = await this.reviews.capture(snapshot, true);
+    snapshot = await this.#captureSource(snapshot, true);
+    const recovered = this.#storageWarnings.delete(snapshot.comparisonId);
     if (snapshot.version !== this.#current.version) {
       snapshot.planStatus =
         this.#plan || this.#current.planStatus === "stale" ? "stale" : "none";
@@ -533,6 +571,8 @@ export class WorkspaceStore extends EventEmitter {
       this.#plan = null;
       this.revision++;
       await this.persist();
+    } else if (recovered) {
+      this.emit("revision", ++this.revision, "review-updated", snapshot);
     }
     return this.#current;
   }
@@ -562,8 +602,9 @@ export class WorkspaceStore extends EventEmitter {
         this.#current.comparison,
       );
       const latest = this.snapshot().cycle.latestSnapshotId;
-      const captured = await this.reviews.capture(snapshot, false);
-      if (latest !== snapshot.version) {
+      const captured = await this.#captureSource(snapshot);
+      const recovered = this.#storageWarnings.delete(snapshot.comparisonId);
+      if (recovered || latest !== snapshot.version) {
         this.revision++;
         this.emit(
           "revision",
@@ -578,11 +619,17 @@ export class WorkspaceStore extends EventEmitter {
   }
   cycleAction(action, input, target) {
     return this.run(async () => {
-      const snapshot = target
-        ? await this.#savedSnapshot(target.repo.path, target.comparisonId)
-        : this.#current;
+      const snapshot = target || this.#current;
       if (!snapshot) throw new Error("Open a repository first.");
-      const result = await this.reviews.action(snapshot, action, input);
+      // A reset evicts every other comparison, including the one that may
+      // have become active in a different tab while confirmation was open.
+      if (action === "storage.reset" && target)
+        this.checkSelection(target.repositoryId, target.comparisonId);
+      const result = await this.reviews.actionForComparison(
+        snapshot,
+        action,
+        input,
+      );
       if (
         !["batch.get", "batch.list", "history", "pass.changes"].includes(action)
       ) {
@@ -599,7 +646,11 @@ export class WorkspaceStore extends EventEmitter {
                   action === "general"
                 ? "feedback-updated"
                 : "review-updated",
-          snapshot,
+          {
+            repositoryId: snapshot.repositoryId,
+            comparisonId: snapshot.comparisonId,
+          },
+          input?.clientMutationId,
         );
       }
       return result;

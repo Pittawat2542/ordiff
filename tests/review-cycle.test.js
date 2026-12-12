@@ -1,7 +1,7 @@
 import { buildPrompt } from "../src/prompt.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, writeFile, rm, readdir, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
@@ -403,6 +403,33 @@ test("a comment anchor cannot reference another comparison or a false quote", as
     (e) => e.status === 422,
   );
 });
+test("clearing historical source keeps pending proposals and newer updates usable", async (t) => {
+  const root = await fixture(t);
+  const store = new WorkspaceStore({ reviewLimits: { leaseMs: 0 } });
+  const first = await store.connect(root);
+  await writeFile(join(root, "code.txt"), "proposed\n");
+  const proposed = await store.capture();
+  const proposal = await store.cycleAction("plan.propose", {
+    snapshotId: proposed.version,
+    groups: [
+      { id: "plan", title: "Proposal", sections: [proposed.sections[0].id] },
+    ],
+  });
+  await writeFile(join(root, "code.txt"), "newest\n");
+  const newest = await store.capture();
+  await store.cycleAction("storage.clear");
+  const current = await store.activateSnapshot(
+    newest.version,
+    first.cycle.pass.id,
+  );
+  assert.equal(current.version, newest.version);
+  await store.activateSnapshot(proposed.version, current.cycle.pass.id);
+  const accepted = await store.cycleAction("plan.accept", {
+    id: proposal.id,
+    expectedRevision: 0,
+  });
+  assert.equal(accepted.status, "accepted");
+});
 test("retention keeps active source and evicts old unleased payloads", async (t) => {
   const root = await fixture(t),
     store = new WorkspaceStore({
@@ -443,6 +470,34 @@ test("a failed durable feedback write does not publish or retain the mutation", 
   );
   assert.equal(store.snapshot().cycle.feedback.comments.length, 0);
   assert.equal(store.revision, revision);
+});
+test("saving a decision leaves immutable source payloads untouched across restarts", async (t) => {
+  const root = await fixture(t);
+  const stateFile = join(root, ".ordiff/workspace.json");
+  const store = new WorkspaceStore({ stateFile });
+  const first = await store.connect(root);
+  const reviews = join(root, ".ordiff/reviews");
+  const folder = (await readdir(reviews)).find((name) => name !== "blobs");
+  const payload = join(reviews, folder, "snapshots", first.version + ".json");
+  const initial = await stat(payload);
+  await store.cycleAction("decision", {
+    passId: first.cycle.pass.id,
+    sectionId: first.sections[0].id,
+    expectedRevision: 0,
+    status: "reviewed",
+  });
+  const saved = await stat(payload);
+  assert.equal(saved.ino, initial.ino);
+  assert.equal(saved.mtimeMs, initial.mtimeMs);
+  const reopened = new WorkspaceStore({ stateFile });
+  await reopened.restore();
+  assert.equal((await stat(payload)).ino, initial.ino);
+  const current = reopened.snapshot();
+  assert.equal(
+    current.cycle.pass.decisions[first.sections[0].id].status,
+    "reviewed",
+  );
+  assert.equal(current.files[0].afterText, "one\nchanged\nthree\n");
 });
 test("two backends cannot own the same data root and release permits a new owner", async (t) => {
   const root = await fixture(t),
@@ -552,6 +607,12 @@ test("deleting review data requires the repository name and starts one clean pas
     store = new WorkspaceStore();
   await store.connect(root);
   const name = store.snapshot().repo.name;
+  await store.cycleAction("import", {
+    feedback: { comments: [] },
+    review: { version: "older", notes: { missing: "original draft" } },
+  });
+  const records = async () =>
+    JSON.stringify(await store.reviews.load(store.snapshot().repo.path));
   await store.cycleAction("comment.create", {
     path: "code.txt",
     text: "remove me",
@@ -564,12 +625,47 @@ test("deleting review data requires the repository name and starts one clean pas
       clientMutationId: "wrong-confirm",
     }),
   );
+  assert.match(await records(), /original draft/);
   await store.cycleAction("storage.reset", {
     confirmRepository: name,
     clientMutationId: "reset",
   });
   assert.equal(store.snapshot().cycle.feedback.comments.length, 0);
   assert.equal(store.snapshot().cycle.history.length, 1);
+  assert.doesNotMatch(await records(), /original draft/);
+});
+
+test("a reset identifies every affected comparison and rejects late saves from before the reset", async (t) => {
+  const root = await fixture(t);
+  const store = new WorkspaceStore();
+  const working = await store.connect(root);
+  const other = await store.selectComparison({
+    kind: "commits",
+    beforeRef: "HEAD",
+    afterRef: "HEAD",
+  });
+  const reset = await store.cycleAction("storage.reset", {
+    confirmRepository: other.repo.name,
+    resetId: other.cycle.resetId ?? null,
+  });
+  assert.deepEqual(
+    new Set(reset.comparisonIds),
+    new Set([working.comparisonId, other.comparisonId]),
+  );
+  const stale = { expectedRevision: 0, text: "late edit", resetId: null };
+  await assert.rejects(
+    store.cycleAction("general", stale),
+    (e) => e.status === 409 && e.code === "REVIEW_RESET",
+  );
+  const after = store.snapshot().cycle;
+  assert.equal(after.feedback.general, "");
+  assert.ok(after.resetId);
+  await store.cycleAction("general", {
+    ...stale,
+    text: "fresh",
+    resetId: after.resetId,
+  });
+  assert.equal(store.snapshot().cycle.feedback.general, "fresh");
 });
 
 test("mutation IDs reject different payloads and comment IDs cannot overwrite existing text", async (t) => {

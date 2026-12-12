@@ -1,0 +1,199 @@
+{
+  "workspace": {
+    "schemaVersion": 2,
+    "snapshotId": "a28d7b1200503e06ced0aa5d",
+    "comparison": {
+      "kind": "working-tree"
+    },
+    "path": "/legacy/project",
+    "plan": null,
+    "recentRepositories": [
+      {
+        "name": "project",
+        "path": "/legacy/project"
+      }
+    ],
+    "repositories": [
+      {
+        "name": "project",
+        "path": "/legacy/project",
+        "branch": "main",
+        "repositoryId": "9a73c7f0-8d19-49af-ad39-7ece30ae350f",
+        "viewedAt": 1797062202029,
+        "unseen": false,
+        "hidden": false,
+        "comparison": {
+          "kind": "working-tree"
+        },
+        "comparisonId": "c41f05c55f7b1288ac69234b"
+      }
+    ]
+  },
+  "metadata": {
+    "schemaVersion": 1,
+    "repository": {
+      "id": "9a73c7f0-8d19-49af-ad39-7ece30ae350f",
+      "path": "/legacy/project"
+    },
+    "comparisons": {
+      "c41f05c55f7b1288ac69234b": {
+        "id": "c41f05c55f7b1288ac69234b",
+        "spec": {
+          "kind": "working-tree"
+        },
+        "passes": [
+          {
+            "id": "718f5478-ef4b-48c5-9b98-c58a986d02ba",
+            "snapshotId": "a28d7b1200503e06ced0aa5d",
+            "previousPassId": null,
+            "createdAt": "2026-12-12T07:56:42.027Z",
+            "decisions": {
+              "hunk-bfb28b5af76b5dc0cc7c6c71": {
+                "status": "deferred",
+                "note": "Check the original note.",
+                "revision": 1,
+                "updatedAt": "2026-12-12T07:56:42.030Z"
+              }
+            },
+            "checks": {},
+            "planRevision": 0,
+            "groups": [],
+            "planHistory": [],
+            "needsUpdating": false
+          }
+        ],
+        "activePassId": "718f5478-ef4b-48c5-9b98-c58a986d02ba",
+        "feedback": {
+          "comments": [
+            {
+              "path": "note.txt",
+              "text": "Keep this comment.",
+              "intent": "change",
+              "id": "cd062b36-fd47-44d9-8c5a-c15b7cddcf66",
+              "comparisonId": "c41f05c55f7b1288ac69234b",
+              "status": "open",
+              "revision": 1,
+              "createdAt": "2026-12-12T07:56:42.032Z",
+              "updatedAt": "2026-12-12T07:56:42.032Z"
+            }
+          ],
+          "general": "Preserve the history.",
+          "revision": 1
+        },
+        "batches": [
+          {
+            "id": "f21454ec-50e2-4953-9556-a9c3876f51dc",
+            "comparisonId": "c41f05c55f7b1288ac69234b",
+            "snapshotId": "a28d7b1200503e06ced0aa5d",
+            "passId": "718f5478-ef4b-48c5-9b98-c58a986d02ba",
+            "comments": [
+              {
+                "path": "note.txt",
+                "text": "Keep this comment.",
+                "intent": "change",
+                "id": "cd062b36-fd47-44d9-8c5a-c15b7cddcf66",
+                "comparisonId": "c41f05c55f7b1288ac69234b",
+                "status": "open",
+                "revision": 1,
+                "createdAt": "2026-12-12T07:56:42.032Z",
+                "updatedAt": "2026-12-12T07:56:42.032Z"
+              }
+            ],
+            "general": "Preserve the history.",
+            "markdown": "# Review feedback\n\nApply the requested changes below. Preserve the behavior described under Keep; use Note comments as context. Follow the general instructions where provided. Inspect the current files before editing, run relevant checks, and summarize the changes.\n\nRepository: /legacy/project\nBranch: main\n\n## General instructions\n\nPreserve the history.\n\n## File: note.txt\n\n### Change\n\nWhole file\n\nKeep this comment.\n",
+            "status": "published",
+            "createdAt": "2026-12-12T07:56:42.034Z"
+          }
+        ],
+        "reports": [],
+        "proposals": [],
+        "latestSnapshotId": "a28d7b1200503e06ced0aa5d"
+      }
+    },
+    "snapshots": {
+      "a28d7b1200503e06ced0aa5d": {
+        "version": "a28d7b1200503e06ced0aa5d",
+        "comparisonId": "c41f05c55f7b1288ac69234b",
+        "capturedAt": "2026-12-12T07:56:42.027Z",
+        "evicted": false,
+        "bytes": 1004,
+        "sections": [
+          {
+            "id": "hunk-bfb28b5af76b5dc0cc7c6c71",
+            "path": "note.txt",
+            "symbol": "@@ -0,0 +1 @@"
+          }
+        ],
+        "files": []
+      }
+    },
+    "imports": {},
+    "mutations": {},
+    "leases": {
+      "a28d7b1200503e06ced0aa5d": 1797064002027
+    },
+    "activeSnapshotId": "a28d7b1200503e06ced0aa5d"
+  },
+  "snapshot": {
+    "version": "a28d7b1200503e06ced0aa5d",
+    "snapshotId": "a28d7b1200503e06ced0aa5d",
+    "comparison": {
+      "kind": "working-tree"
+    },
+    "resolved": {
+      "before": "",
+      "after": null
+    },
+    "capturedAt": "2026-12-12T07:56:42.027Z",
+    "files": [
+      {
+        "id": "file-59700155e034d16d95b0e691",
+        "path": "note.txt",
+        "before": null,
+        "after": {
+          "size": 14,
+          "hash": "84bd16f91ec8f223cad47630"
+        },
+        "beforeText": null,
+        "afterTextHash": "84bd16f91ec8f223cad47630cf98cc04521ba112acb13942d20865060c28f3d3"
+      }
+    ],
+    "repo": {
+      "path": "/legacy/project",
+      "name": "project",
+      "branch": "main",
+      "hasHead": false,
+      "source": "git"
+    },
+    "sections": [
+      {
+        "id": "hunk-bfb28b5af76b5dc0cc7c6c71",
+        "path": "note.txt",
+        "role": "Docs",
+        "language": "Markdown",
+        "group": null,
+        "symbol": "@@ -0,0 +1 @@",
+        "title": "Changed section",
+        "explanation": "",
+        "checklist": [],
+        "lines": [
+          {
+            "type": "add",
+            "text": "original text",
+            "old": null,
+            "new": 1,
+            "extra": false
+          }
+        ],
+        "fileId": "file-59700155e034d16d95b0e691"
+      }
+    ],
+    "groups": [],
+    "planStatus": "none",
+    "comparisonId": "c41f05c55f7b1288ac69234b",
+    "repositoryId": "9a73c7f0-8d19-49af-ad39-7ece30ae350f"
+  },
+  "blobs": {
+    "84bd16f91ec8f223cad47630cf98cc04521ba112acb13942d20865060c28f3d3.txt": "original text\n"
+  }
+}
