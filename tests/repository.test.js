@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { preview } from './publication.js';
 import assert from 'node:assert/strict';
 import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath } from 'node:fs/promises';
 import { homedir, tmpdir } from 'node:os';
@@ -458,9 +459,10 @@ test("published feedback and outcome reports stay in their originating checkout"
     text: "Check the status",
     intent: "change",
   });
-  const batch = await store.cycleAction("batch.publish", {
-    commentIds: [comment.id],
-  });
+  const batch = await store.cycleAction(
+    "batch.publish",
+    await preview(store.snapshot(), [comment.id]),
+  );
   await store.connect(other);
   const read = await store.agentFeedback("batch.get", {
     ...scope,

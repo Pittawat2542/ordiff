@@ -1,4 +1,5 @@
 import * as z from "zod/v4";
+import { MAX_COMMENT_LENGTH } from "./prompt.js";
 export const comparisonSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("working-tree") }),
   z.object({
@@ -34,7 +35,7 @@ export const anchorSchema = z
 export const commentInputSchema = z.object({
   id: z.string().max(160).optional(),
   path: z.string().min(1).max(4096),
-  text: z.string().max(50000),
+  text: z.string().max(MAX_COMMENT_LENGTH),
   intent: z.enum(["change", "keep", "note"]),
   anchor: anchorSchema.optional(),
   section: z
@@ -80,6 +81,13 @@ export const feedbackCommentSchema = commentInputSchema.extend({
   id: z.string().min(1),
   status: z.enum(["open", "addressed", "resolved"]).optional(),
   revision: z.number().int().positive().optional(),
+  originalAnchor: anchorSchema.optional(),
+});
+// Old clients allowed longer drafts. The normal edit limit still applies to
+// subsequent changes, but importing an existing comment must preserve it.
+export const legacyCommentSchema = commentInputSchema.extend({
+  text: z.string(),
+  status: feedbackCommentSchema.shape.status,
   originalAnchor: anchorSchema.optional(),
 });
 export const fileSourceSchema = z.discriminatedUnion("kind", [

@@ -1,6 +1,39 @@
 export const MAX_GENERAL_LENGTH = 50_000;
 export const MAX_COMMENT_LENGTH = 50_000;
 
+// Hash the records as displayed, including revisions and captured references.
+// Sending a digest keeps a large preview out of the 1 MiB request body.
+export async function publicationInput(
+  workspace,
+  cycle,
+  feedback,
+  comments,
+  includeGeneral,
+  markdown,
+) {
+  const preview = JSON.stringify([
+    workspace.repositoryId,
+    workspace.comparisonId,
+    cycle.resetId ?? null,
+    cycle.pass.id,
+    workspace.version,
+    includeGeneral ? [feedback.revision, feedback.general] : null,
+    comments,
+    markdown,
+  ]);
+  const hash = await crypto.subtle.digest(
+    "SHA-256",
+    new TextEncoder().encode(preview),
+  );
+  return {
+    commentIds: comments.map((c) => c.id),
+    includeGeneral,
+    previewDigest: Array.from(new Uint8Array(hash), (byte) =>
+      byte.toString(16).padStart(2, "0"),
+    ).join(""),
+  };
+}
+
 export function formatPrompt(workspace, files, general, feedbackStatus) {
   const intentLabels = { change: "Change", keep: "Keep", note: "Note" };
   const sectionReference = (section) =>

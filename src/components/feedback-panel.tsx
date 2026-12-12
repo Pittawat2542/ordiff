@@ -1,4 +1,12 @@
-import { useId, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type Ref,
+} from "react";
+import { MAX_COMMENT_LENGTH, MAX_GENERAL_LENGTH } from "../../shared/prompt.js";
 import type { ReviewController } from "../hooks/use-review";
 import type { FeedbackController } from "../hooks/use-feedback";
 import {
@@ -17,21 +25,46 @@ import { Icon } from "../icons";
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 
+export function LegacyDrafts({ feedback }: { feedback: FeedbackController }) {
+  if (!feedback.legacy) return null;
+  return (
+    <div className="feedback-warning">
+      <p role="alert">{feedback.legacy.message}</p>
+      <details>
+        <summary>Show original drafts</summary>
+        <Textarea
+          readOnly
+          rows={5}
+          aria-label="Original drafts"
+          value={feedback.legacy.raw}
+        />
+      </details>
+    </div>
+  );
+}
+
 export function CommentEditor({
   comment,
   feedback,
   workspace,
   active,
-  focus = false,
+  inputRef,
+  onReopen,
 }: {
   comment: FeedbackComment;
   feedback: FeedbackController;
   workspace: Workspace;
   active?: DiffSection;
-  focus?: boolean;
+  inputRef?: Ref<HTMLTextAreaElement>;
+  onReopen?: () => void;
 }) {
   const id = useId();
   const status = feedbackStatus(comment, workspace);
+  const overLimit = comment.text.length > MAX_COMMENT_LENGTH;
+  function edit(patch: Parameters<FeedbackController["update"]>[1]) {
+    if (comment.status && comment.status !== "open") onReopen?.();
+    feedback.update(comment.id, patch);
+  }
   return (
     <article
       className="feedback-comment"
@@ -46,7 +79,7 @@ export function CommentEditor({
           className={`intent-select intent-${comment.intent}`}
           value={comment.intent}
           onChange={(event) =>
-            feedback.update(comment.id, {
+            edit({
               intent: event.target.value as FeedbackIntent,
             })
           }
@@ -71,7 +104,11 @@ export function CommentEditor({
           <option value="resolved">Resolved</option>
         </select>
         <span className="comment-scope">
-          {comment.section ? "Section" : "Whole file"}
+          {comment.anchor
+            ? "Lines"
+            : comment.section
+              ? "Section"
+              : "Whole file"}
         </span>
         <Button
           variant="ghost"
@@ -139,8 +176,9 @@ export function CommentEditor({
                 <Button
                   variant="link"
                   onClick={() =>
-                    feedback.update(comment.id, {
-                      section: captureSection(active, workspace.version),anchor:undefined,
+                    edit({
+                      section: captureSection(active, workspace.version),
+                      anchor: undefined,
                     })
                   }
                 >
@@ -150,7 +188,10 @@ export function CommentEditor({
               <Button
                 variant="link"
                 onClick={() =>
-                  feedback.update(comment.id, { section: undefined,anchor:undefined })
+                  edit({
+                    section: undefined,
+                    anchor: undefined,
+                  })
                 }
               >
                 Make file comment
@@ -163,10 +204,11 @@ export function CommentEditor({
         Comment text
       </label>
       <Textarea
+        ref={inputRef}
         id={`${id}-text`}
         value={comment.text}
+        aria-describedby={overLimit ? `${id}-limit` : undefined}
         rows={3}
-        autoFocus={focus}
         placeholder={
           comment.intent === "keep"
             ? "What works well and should stay?"
@@ -175,10 +217,14 @@ export function CommentEditor({
               : "What would you like to change?"
         }
         onBlur={() => void feedback.flush()}
-        onChange={(event) =>
-          feedback.update(comment.id, { text: event.target.value })
-        }
+        onChange={(event) => edit({ text: event.target.value })}
       />
+      {overLimit && (
+        <p className="field-hint" id={`${id}-limit`} role="status">
+          Shorten this comment to {MAX_COMMENT_LENGTH.toLocaleString("en-US")}{" "}
+          characters before saving edits.
+        </p>
+      )}
     </article>
   );
 }
@@ -186,24 +232,39 @@ export function CommentEditor({
 export function GeneralInstructions({
   feedback,
   id,
+  inputRef,
+  children,
 }: {
   feedback: FeedbackController;
   id: string;
+  inputRef?: Ref<HTMLTextAreaElement>;
+  children?: ReactNode;
 }) {
+  const atLimit = feedback.state.general.length >= MAX_GENERAL_LENGTH;
   return (
     <div className="general-instructions">
-      <label htmlFor={id}>General instructions</label>
-      <p>
-        Direction for the whole task. Use it on its own or alongside file
-        feedback.
-      </p>
+      <div className={children ? "prompt-section-heading" : "sr-only"}>
+        <label htmlFor={id}>General instructions</label>
+        {children}
+      </div>
       <Textarea
+        ref={inputRef}
         id={id}
         value={feedback.state.general}
+        maxLength={MAX_GENERAL_LENGTH}
+        aria-describedby={atLimit ? `${id}-limit` : undefined}
         rows={6}
-        placeholder="What else should your agent know or do?"
+        placeholder="What should your agent do across the whole review?"
+        onBlur={() => void feedback.flush()}
         onChange={(event) => feedback.setGeneral(event.target.value)}
       />
+      {atLimit && (
+        <p id={`${id}-limit`} role="status">
+          {feedback.state.general.length === MAX_GENERAL_LENGTH
+            ? `You've reached the ${MAX_GENERAL_LENGTH.toLocaleString("en-US")}-character limit.`
+            : `Shorten these instructions to ${MAX_GENERAL_LENGTH.toLocaleString("en-US")} characters before saving edits.`}
+        </p>
+      )}
     </div>
   );
 }
@@ -227,57 +288,57 @@ export function FeedbackPanel({
 }) {
   const { feedback, workspace, model, state } = review;
   const id = useId();
-  const [statusFilter, setStatusFilter] = useState("all"),
-    [commentLimit, setCommentLimit] = useState(100);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const [filter, setFilter] = useState({ value: "all", focusId });
+  // Adding a comment from the diff starts a new editor, regardless of filter.
+  const statusFilter = filter.focusId === focusId ? filter.value : "all";
+  function setStatusFilter(value: string) {
+    setFilter({ value, focusId });
+  }
+  useEffect(() => {
+    inputRef.current?.focus();
+  }, [focusId]);
+  const [commentLimit, setCommentLimit] = useState(100);
   const active = model.getActiveSection(state);
-  const comments = feedback.state.comments.filter(
-    (comment) =>
-      comment.path === active?.path &&
-      (statusFilter === "all" || (comment.status || "open") === statusFilter),
+  const fileComments = feedback.state.comments.filter(
+    (comment) => comment.path === active?.path,
   );
+  const comments =
+    statusFilter === "all"
+      ? fileComments
+      : fileComments.filter(
+          (comment) => (comment.status || "open") === statusFilter,
+        );
+  const visibleComments = comments.slice(0, commentLimit);
+  if (focusId && comments.length > commentLimit) {
+    const focused = comments.find((comment) => comment.id === focusId);
+    if (focused && !visibleComments.includes(focused))
+      visibleComments.push(focused);
+  }
   if (!workspace) return null;
   return (
     <div className="feedback-panel">
       <header className="feedback-panel-header">
-        <div>
-          <p className="eyebrow">YOUR NEXT ITERATION</p>
-          <h2>
-            Your feedback{" "}
-            <span className="feedback-count">{feedback.count}</span>
-          </h2>
-        </div>
+        <h2>Your feedback</h2>
         <Button variant="ghost" aria-label="Close feedback" onClick={close}>
           <Icon name="close" />
         </Button>
       </header>
-      <div className="cycle-save">
-        <span role="status">{feedback.saveStatus}</span>
-        {feedback.conflict && (
-          <>
-            <Button variant="link" onClick={() => void feedback.flush()}>
-              Retry
-            </Button>
-            <Button variant="link" onClick={feedback.useLatest}>
-              Use latest
-            </Button>
-            <Button variant="link" onClick={feedback.saveAsCopies}>
-              Save as new comments
-            </Button>
-          </>
-        )}
-      </div>
-      <label className="cycle-filter">
-        Feedback status
-        <select
-          value={statusFilter}
-          onChange={(e) => setStatusFilter(e.target.value)}
-        >
-          <option value="all">All</option>
-          <option value="open">Open</option>
-          <option value="addressed">Addressed — verify</option>
-          <option value="resolved">Resolved</option>
-        </select>
-      </label>
+      <LegacyDrafts feedback={feedback} />
+      {feedback.conflict && (
+        <div className="cycle-save">
+          <span role="alert">{feedback.saveStatus}</span>
+          <Button variant="link" onClick={() => void feedback.flush()}>
+            Retry
+          </Button>
+          <Button variant="link" onClick={feedback.useLatest}>
+            Use latest
+          </Button>
+          <Button variant="link" onClick={feedback.saveAsCopies}>
+            Save as new comments
+          </Button>
+        </div>
+      )}
       <div className="feedback-tabs" role="tablist" aria-label="Feedback scope">
         {(["file", "general"] as const).map((value) => (
           <Button
@@ -330,59 +391,89 @@ export function FeedbackPanel({
                 <Icon name="plus" />
                 Whole-file comment
               </Button>
-              <Button variant="link" onClick={() => addComment("section")}>
+              <Button variant="secondary" onClick={() => addComment("section")}>
+                <Icon name="plus" />
                 Section comment
               </Button>
             </div>
-            {!comments.length && (
-              <div className="feedback-empty">
-                <Icon name="note" />
-                <h3>Leave a thought for your agent.</h3>
-                <p>
-                  What should change? What should stay? Comments become your
-                  next prompt.
-                </p>
+            {!!fileComments.length && (
+              <div className="feedback-list-heading">
+                <h3>
+                  Comments{" "}
+                  <span className="feedback-count">{comments.length}</span>
+                </h3>
+                <select
+                  aria-label="Feedback status"
+                  value={statusFilter}
+                  onChange={(event) => setStatusFilter(event.target.value)}
+                >
+                  <option value="all">All statuses</option>
+                  <option value="open">Open</option>
+                  <option value="addressed">Addressed — verify</option>
+                  <option value="resolved">Resolved</option>
+                </select>
               </div>
             )}
-            {comments.slice(0, commentLimit).map((comment) => (
+            {!fileComments.length ? (
+              <div className="feedback-empty">
+                <Icon name="comment" />
+                <h3>No comments on this file</h3>
+                <p>
+                  Add a comment above or select line numbers in the diff to
+                  reference specific code.
+                </p>
+              </div>
+            ) : (
+              !comments.length && (
+                <div className="feedback-empty">
+                  <h3>No matching comments</h3>
+                  <Button variant="link" onClick={() => setStatusFilter("all")}>
+                    Show all comments
+                  </Button>
+                </div>
+              )
+            )}
+            {visibleComments.map((comment) => (
               <CommentEditor
                 key={comment.id}
                 comment={comment}
                 feedback={feedback}
                 workspace={workspace}
                 active={active}
-                focus={comment.id === focusId}
+                inputRef={comment.id === focusId ? inputRef : undefined}
+                onReopen={() => setStatusFilter("all")}
               />
             ))}
+            {comments.length > visibleComments.length && (
+              <Button
+                variant="link"
+                onClick={() => setCommentLimit(commentLimit + 100)}
+              >
+                Show more comments
+              </Button>
+            )}
           </>
         ) : (
           <div className="feedback-empty">
             <Icon name="note" />
-            <h3>No file selected.</h3>
-            <p>You can still write general instructions for your agent.</p>
+            <h3>No file selected</h3>
             <Button variant="link" onClick={() => setTab("general")}>
               Add general instructions
             </Button>
           </div>
         )}
       </div>
-      {comments.length > commentLimit && (
-        <Button
-          variant="link"
-          onClick={() => setCommentLimit(commentLimit + 100)}
-        >
-          Show more comments
-        </Button>
-      )}
       <footer className="feedback-panel-footer">
-        <span>
-          {feedback.storageAvailable
-            ? workspace.cycle
-              ? feedback.saveStatus
-              : "Autosaved in this browser"
-            : "Available for this session only"}
-        </span>
-        <Button variant="secondary" onClick={buildPrompt}>
+        {!feedback.conflict && (
+          <span role="status">
+            {feedback.storageAvailable
+              ? workspace.cycle
+                ? feedback.saveStatus
+                : "Autosaved in this browser"
+              : "Available for this session only"}
+          </span>
+        )}
+        <Button onClick={buildPrompt}>
           Build prompt
           <Icon name="arrow" />
         </Button>

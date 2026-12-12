@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { preview } from './publication.js';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { mkdtemp, mkdir, writeFile, rm, realpath, rename, symlink } from 'node:fs/promises';
@@ -80,6 +81,35 @@ test('workspace responses publish recent history and removing entries changes on
   assert.equal(removed.workspace.repo.path, opened.workspace.repo.path);
   assert.equal(removed.revision, opened.revision + 1);
   assert.equal((await post('/api/recent-repositories/remove', {})).status, 400);
+});
+
+test('two clients cannot publish a different draft via cycle or feedback-batches', async t => {
+  const { path, post } = await setup(t);
+  const { workspace } = await (await post('/api/repository', { path })).json();
+  const scope = { repositoryId: workspace.repositoryId, comparisonId: workspace.comparisonId };
+  const cycle = (action, input) => post('/api/cycle', { ...scope, action, input });
+  const created = await (await cycle('comment.create', {
+    path: 'run.ts', intent: 'change', text: 'Review this.',
+  })).json();
+  const id = created.result.id;
+  const approved = await preview(created.workspace, [id], true);
+  const edited = await (await cycle('comment.update', {
+    id, expectedRevision: 1, patch: { text: 'Newer feedback.' },
+  })).json();
+  for (const response of [
+    await cycle('batch.publish', approved),
+    await post('/api/feedback-batches', { ...scope, ...approved }),
+  ]) {
+    assert.equal(response.status, 409);
+    const error = await response.json();
+    assert.equal(error.code, 'PREVIEW_CHANGED');
+    assert.match(error.message, /refresh/i);
+  }
+  assert.deepEqual((await (await cycle('batch.list', {})).json()).result, []);
+  const latest = await preview(edited.workspace, [id], true);
+  const published = await (await cycle('batch.publish', latest)).json();
+  assert.equal(published.result.comments[0].text, 'Newer feedback.');
+  assert.match(published.result.markdown, /Newer feedback\./);
 });
 
 test('workspace events report revisions without rescanning Git and reject cross-site readers', async t => {
@@ -222,7 +252,7 @@ test('a real MCP stdio client can discover tools, read Git hunks, and send a pla
   assert.equal(proposal.status,'pending-human-acceptance');
   assert.equal(store.snapshot().groups[0].explanations[context.sections[0].id], undefined);
   const comment=await store.cycleAction('comment.create',{path:'run.ts',text:'Handle cancellation.',intent:'change',clientMutationId:'mcp-comment'});
-  const batch=await store.cycleAction('batch.publish',{commentIds:[comment.id],clientMutationId:'mcp-publish'});
+  const batch=await store.cycleAction('batch.publish',{...await preview(store.snapshot(),[comment.id]),clientMutationId:'mcp-publish'});
   const published=JSON.parse((await rpc('tools/call',{name:'get_feedback_batch',arguments:{batchId:batch.id}})).content[0].text);
   assert.equal(published.comments[0].text,'Handle cancellation.');
   await rpc('tools/call',{name:'report_feedback_outcomes',arguments:{batchId:batch.id,snapshotId:context.version,clientMutationId:'mcp-report',outcomes:[{commentId:comment.id,outcome:'addressed',explanation:'Handled cancellation.'}]}});

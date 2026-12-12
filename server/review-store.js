@@ -1,4 +1,8 @@
-import { formatPrompt } from "../shared/prompt.js";
+import {
+  formatPrompt,
+  MAX_GENERAL_LENGTH,
+  publicationInput,
+} from "../shared/prompt.js";
 import { randomUUID, createHash } from "node:crypto";
 import {
   readFile,
@@ -636,6 +640,7 @@ export class ReviewStore {
     const {
       commentInputSchema,
       commentPatchSchema,
+      legacyCommentSchema,
       groupsSchema,
       outcomeSchema,
     } = await import("../shared/contracts.js");
@@ -681,7 +686,17 @@ export class ReviewStore {
           "MUTATION_REUSED",
           "This mutation ID was already used for a different request. Retry with a new ID.",
         );
-      return structuredClone(data.mutations[mutationKey]);
+      const cached = data.mutations[mutationKey];
+      if (
+        action === "batch.publish" &&
+        !c.batches.some((b) => b.id === cached.id && b.status === "published")
+      )
+        fail(
+          409,
+          "BATCH_REVOKED",
+          "This batch was revoked. Refresh the preview.",
+        );
+      return structuredClone(cached);
     }
     let result;
     switch (action) {
@@ -819,7 +834,14 @@ export class ReviewStore {
       }
       case "general": {
         revision(c.feedback, input.expectedRevision);
-        c.feedback.general = String(input.text || "").slice(0, 50000);
+        const text = String(input.text || "");
+        if (text.length > MAX_GENERAL_LENGTH)
+          fail(
+            413,
+            "GENERAL_LIMIT",
+            `Shorten general instructions to ${MAX_GENERAL_LENGTH.toLocaleString("en-US")} characters or fewer. Your draft has been kept.`,
+          );
+        c.feedback.general = text;
         c.feedback.revision++;
         result = c.feedback;
         break;
@@ -830,30 +852,45 @@ export class ReviewStore {
           ":" +
           digest(input.feedback || {});
         if (!data.imports[key]) {
-          for (const candidate of input.feedback?.comments || []) {
-            const parsed = commentInputSchema.safeParse(candidate);
-            if (!parsed.success) continue;
+          const comments = input.feedback?.comments ?? [];
+          let skipped = Array.isArray(comments) ? 0 : 1;
+          for (const candidate of Array.isArray(comments) ? comments : []) {
+            const parsed = legacyCommentSchema.safeParse(candidate);
+            if (!parsed.success) {
+              skipped++;
+              continue;
+            }
             let value = parsed.data;
             const existing = c.feedback.comments.find(
               (x) => x.id === value.id,
             );
-            if (existing && existing.text === value.text) continue;
+            if (
+              existing &&
+              Object.entries(value).every(
+                ([k, v]) => JSON.stringify(existing[k]) === JSON.stringify(v),
+              )
+            )
+              continue;
             if (existing) value = { ...value, id: randomUUID() };
             c.feedback.comments.push({
               ...value,
               id: value.id || randomUUID(),
               comparisonId: c.id,
-              status: "open",
+              status: value.status || "open",
               revision: 1,
               createdAt: now(),
               updatedAt: now(),
             });
           }
-          if (!c.feedback.general)
-            c.feedback.general = String(input.feedback?.general || "").slice(
-              0,
-              50000,
-            );
+          const general = input.feedback?.general ?? "";
+          if (typeof general !== "string") skipped++;
+          else if (general && general !== c.feedback.general) {
+            if (c.feedback.general || c.feedback.revision) skipped++;
+            else {
+              c.feedback.general = general;
+              c.feedback.revision++;
+            }
+          }
           if (
             input.review?.version === snapshot.version &&
             !Object.keys(pass.decisions).length
@@ -872,23 +909,35 @@ export class ReviewStore {
             data.legacyReviews ||= {};
             data.legacyReviews[key] = input.review;
           }
-          data.imports[key] = now();
+          data.imports[key] = skipped ? { at: now(), skipped } : now();
         }
-        result = { imported: true };
+        const skipped = data.imports[key].skipped ?? 0;
+        result = { imported: !skipped, skipped };
         break;
       }
       case "batch.publish": {
-        const ids = new Set(input.commentIds || []),
-          comments = c.feedback.comments.filter(
-            (x) => ids.has(x.id) && x.text.trim(),
-          );
-        const general = input.includeGeneral ? c.feedback.general : "";
-        if (!comments.length && !general.trim())
+        const conflict = () =>
           fail(
-            422,
-            "EMPTY_BATCH",
-            "Select comments or general instructions.",
+            409,
+            "PREVIEW_CHANGED",
+            "Feedback or the active review changed. Refresh the preview and check it before publishing again.",
           );
+        if (
+          pass?.snapshotId !== snapshot.version ||
+          !Array.isArray(input.commentIds) ||
+          typeof input.includeGeneral !== "boolean" ||
+          !input.previewDigest
+        )
+          conflict();
+        const ids = new Set(input.commentIds);
+        const comments = c.feedback.comments.filter(
+          (x) => ids.has(x.id) && x.text.trim(),
+        );
+        if (comments.length !== input.commentIds.length) conflict();
+        const general =
+          input.includeGeneral && c.feedback.general.trim()
+            ? c.feedback.general
+            : "";
         const files = [...new Set(comments.map((c) => c.path))]
           .sort()
           .map((path) => ({
@@ -912,12 +961,25 @@ export class ReviewStore {
                 ? "stale-section"
                 : "current",
         );
+        // Rebuild the exact approved selection inside the workspace queue.
+        const ordered = files.flatMap((file) => file.comments);
+        const expected = await publicationInput(
+          snapshot,
+          { pass, resetId: data.resetId },
+          c.feedback,
+          ordered,
+          input.includeGeneral,
+          markdown,
+        );
+        if (input.previewDigest !== expected.previewDigest) conflict();
+        if (!markdown)
+          fail(422, "EMPTY_BATCH", "Select comments or general instructions.");
         result = {
           id: randomUUID(),
           comparisonId: c.id,
           snapshotId: snapshot.version,
           passId: pass.id,
-          comments: structuredClone(comments),
+          comments: structuredClone(ordered),
           general,
           markdown,
           status: "published",

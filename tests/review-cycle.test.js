@@ -1,4 +1,5 @@
 import { buildPrompt } from "../src/prompt.ts";
+import { preview } from "./publication.js";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, writeFile, rm, readdir, stat } from "node:fs/promises";
@@ -109,8 +110,7 @@ test("feedback persists with optimistic conflicts and immutable published batche
     clientMutationId: "create",
   });
   const batch = await store.cycleAction("batch.publish", {
-    commentIds: [c.id],
-    includeGeneral: false,
+    ...(await preview(store.snapshot(), [c.id])),
     clientMutationId: "publish",
   });
   assert.equal(
@@ -148,6 +148,348 @@ test("feedback persists with optimistic conflicts and immutable published batche
     "Different request",
   );
 });
+test("publication checks selected revisions inside the write queue, even if wording is unchanged", async (t) => {
+  const store = new WorkspaceStore();
+  await store.connect(await fixture(t));
+  const comment = await store.cycleAction("comment.create", {
+    path: "code.txt",
+    text: "Fix this.",
+    intent: "change",
+  });
+  const before = store.snapshot();
+  const input = await preview(before, [comment.id]);
+  const edit = store.cycleAction("comment.update", {
+    id: comment.id,
+    expectedRevision: comment.revision,
+    patch: { status: "resolved" },
+  });
+  await assert.rejects(store.cycleAction("batch.publish", input, before), {
+    status: 409,
+    code: "PREVIEW_CHANGED",
+  });
+  await edit;
+  const approved = await preview(store.snapshot(), [comment.id]);
+  await store.cycleAction("comment.update", {
+    id: comment.id,
+    expectedRevision: 2,
+    patch: { text: "A private draft from another window" },
+  });
+  await assert.rejects(store.cycleAction("batch.publish", approved), {
+    status: 409,
+  });
+  assert.deepEqual(await store.cycleAction("batch.list"), []);
+});
+
+test("a deleted or blanked comment cannot disappear from an approved selection", async (t) => {
+  const store = new WorkspaceStore();
+  await store.connect(await fixture(t));
+  await store.cycleAction("general", {
+    text: "Stay in scope.",
+    expectedRevision: 0,
+  });
+  for (const action of ["comment.delete", "comment.update"]) {
+    const { id } = await store.cycleAction("comment.create", {
+      path: "code.txt",
+      text: "Handle errors.",
+      intent: "change",
+    });
+    const input = await preview(store.snapshot(), [id], true);
+    await store.cycleAction(action, {
+      id,
+      expectedRevision: 1,
+      patch: { text: "  " },
+    });
+    await assert.rejects(store.cycleAction("batch.publish", input), {
+      status: 409,
+    });
+  }
+  assert.deepEqual(await store.cycleAction("batch.list"), []);
+});
+
+test("general approval covers text and revision but excludes unselected instructions", async (t) => {
+  const store = new WorkspaceStore();
+  await store.connect(await fixture(t));
+  const { id } = await store.cycleAction("comment.create", {
+    path: "code.txt",
+    text: "Keep the public API.",
+    intent: "keep",
+  });
+  const first = store.snapshot();
+  await store.cycleAction("general", {
+    text: "Use mocks.",
+    expectedRevision: 0,
+  });
+  await assert.rejects(
+    store.cycleAction("batch.publish", await preview(first, [id], true)),
+    { status: 409 },
+  );
+  const approved = await preview(store.snapshot(), [], true);
+  await store.cycleAction("general", {
+    text: "Use fixtures.",
+    expectedRevision: 1,
+  });
+  await assert.rejects(store.cycleAction("batch.publish", approved), {
+    status: 409,
+  });
+  await store.cycleAction("general", {
+    text: "Use mocks.",
+    expectedRevision: 2,
+  });
+  await assert.rejects(store.cycleAction("batch.publish", approved), {
+    status: 409,
+  });
+  const batch = await store.cycleAction(
+    "batch.publish",
+    await preview(first, [id]),
+  );
+  assert.equal(batch.general, "");
+  assert.doesNotMatch(batch.markdown, /mocks/);
+  assert.equal(batch.comments[0].text, "Keep the public API.");
+});
+
+test("approval binds exact preview, review scope, selection, snapshot and active pass", async (t) => {
+  const store = new WorkspaceStore();
+  await store.connect(await fixture(t));
+  for (const id of ["a", "b"])
+    await store.cycleAction("comment.create", {
+      id,
+      path: "code.txt",
+      text: "Verify this.",
+      intent: "note",
+    });
+  const before = store.snapshot();
+  const input = await preview(before, ["a"]);
+  const forged = structuredClone(before);
+  forged.cycle.feedback.comments[0].text = "Not the saved text";
+  for (const invalid of [
+    { commentIds: ["a"], includeGeneral: false },
+    { ...input, commentIds: ["b"] },
+    { ...input, commentIds: ["a", "missing"] },
+    await preview(forged, ["a"]),
+    await preview({ ...before, repositoryId: "other" }, ["a"]),
+    await preview({ ...before, comparisonId: "other" }, ["a"]),
+    await preview({ ...before, version: "earlier" }, ["a"]),
+  ])
+    await assert.rejects(store.cycleAction("batch.publish", invalid), {
+      status: 409,
+      code: "PREVIEW_CHANGED",
+    });
+  await store.cycleAction("pass.restart");
+  await assert.rejects(store.cycleAction("batch.publish", input), {
+    status: 409,
+  });
+  await writeFile(join(before.repo.path, "code.txt"), "new snapshot\n");
+  await store.refresh();
+  const mixed = { ...before, cycle: store.snapshot().cycle };
+  await assert.rejects(
+    store.reviews.action(before, "batch.publish", await preview(mixed, ["a"])),
+    { status: 409 },
+  );
+  assert.deepEqual(await store.cycleAction("batch.list"), []);
+});
+
+test("retrying a publication after revocation cannot return its cached handoff", async (t) => {
+  const store = new WorkspaceStore();
+  await store.connect(await fixture(t));
+  await store.cycleAction("general", {
+    text: "Write tests.",
+    expectedRevision: 0,
+  });
+  const input = {
+    ...(await preview(store.snapshot(), [], true)),
+    clientMutationId: "approved",
+  };
+  const batch = await store.cycleAction("batch.publish", input);
+  assert.equal((await store.cycleAction("batch.publish", input)).id, batch.id);
+  await store.cycleAction("batch.revoke", { id: batch.id });
+  await assert.rejects(store.cycleAction("batch.publish", input), {
+    status: 409,
+  });
+  await assert.rejects(store.cycleAction("batch.get", { id: batch.id }), {
+    status: 404,
+  });
+  assert.deepEqual(await store.cycleAction("batch.list"), []);
+});
+
+test("a pending publication that fails cannot briefly expose an agent handoff", async (t) => {
+  const store = new WorkspaceStore();
+  await store.connect(await fixture(t));
+  await store.cycleAction("general", { text: "Review.", expectedRevision: 0 });
+  const pending = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  store.reviews.persist = async () => {
+    pending.resolve();
+    await release.promise;
+    throw new Error("Disk full");
+  };
+  const publish = store.cycleAction(
+    "batch.publish",
+    await preview(store.snapshot(), [], true),
+  );
+  await pending.promise;
+  const during = store.snapshot().cycle.batches;
+  release.resolve();
+  await assert.rejects(publish, /Disk full/);
+  assert.deepEqual(during, []);
+  assert.deepEqual(store.snapshot().cycle.batches, []);
+});
+
+test("published comments follow the preview's file and comment order", async (t) => {
+  const store = new WorkspaceStore();
+  await store.connect(await fixture(t));
+  for (const [id, path] of [
+    ["first", "z.txt"],
+    ["second", "code.txt"],
+    ["third", "z.txt"],
+  ])
+    await store.cycleAction("comment.create", {
+      id,
+      path,
+      text: `Review ${id}`,
+      intent: "note",
+    });
+  const batch = await store.cycleAction(
+    "batch.publish",
+    await preview(store.snapshot(), ["first", "second", "third"]),
+  );
+  assert.match(batch.markdown, /Review second.*Review first.*Review third/s);
+  assert.deepEqual(
+    batch.comments.map((c) => c.id),
+    ["second", "first", "third"],
+  );
+});
+test("oversized general instructions are rejected without overwriting the saved version", async (t) => {
+  const root = await fixture(t);
+  const store = new WorkspaceStore();
+  await store.connect(root);
+  const text = "x".repeat(50_000);
+  await store.cycleAction("general", { expectedRevision: 0, text });
+  await assert.rejects(
+    store.cycleAction("general", { expectedRevision: 1, text: "!" + text }),
+    (e) => e.status === 413 && e.code === "GENERAL_LIMIT",
+  );
+  const saved = store.snapshot().cycle.feedback;
+  assert.equal(saved.revision, 1);
+  assert.ok(saved.general === text);
+});
+test("general instructions preserve multibyte text split across request chunks", async (t) => {
+  const { createApi } = await import("../server/api.js");
+  const { Readable } = await import("node:stream");
+  const store = new WorkspaceStore();
+  const { repositoryId, comparisonId } = await store.connect(await fixture(t));
+  const text = "ขอบคุณ";
+  const body = Buffer.from(
+    JSON.stringify({
+      repositoryId,
+      comparisonId,
+      action: "general",
+      input: { text, expectedRevision: 0 },
+    }),
+  );
+  const cut = body.indexOf(text) + 1;
+  const request = Readable.from([body.subarray(0, cut), body.subarray(cut)]);
+  Object.assign(request, {
+    method: "POST",
+    url: "/api/cycle",
+    headers: { host: "127.0.0.1", "content-type": "application/json" },
+  });
+  let status;
+  await createApi({ store })(request, {
+    writeHead(code) {
+      status = code;
+    },
+    end() {},
+  });
+  assert.equal(status, 200);
+  assert.equal(store.snapshot().cycle.feedback.general, text);
+});
+test("migrated feedback and pass history reopen without truncating legacy instructions", async (t) => {
+  const root = await fixture(t);
+  await mkdir(join(root, ".ordiff"));
+  const stateFile = join(root, ".ordiff/workspace.json");
+  await writeFile(stateFile, JSON.stringify({ path: root }));
+  const legacy = new WorkspaceStore({ stateFile });
+  await legacy.restore();
+  const first = legacy.snapshot();
+  const general = "x".repeat(50_000) + " preserve this ending";
+  await legacy.cycleAction("import", {
+    installationId: "old",
+    feedback: { general, comments: [] },
+    review: { version: first.version, reviewed: [first.sections[0].id] },
+  });
+  await legacy.cycleAction("pass.restart");
+  const reopened = new WorkspaceStore({ stateFile });
+  await reopened.restore();
+  const { cycle } = reopened.snapshot();
+  assert.ok(
+    cycle.feedback.general === general,
+    "The entire imported text should survive migration",
+  );
+  assert.equal(cycle.history.length, 2);
+  assert.equal(cycle.history[0].reviewed, 1);
+  assert.equal(cycle.history[0].available, true);
+  assert.equal(cycle.history[1].reviewed, 0);
+});
+
+test("legacy import preserves overlength comments and reports skipped drafts across relaunch", async (t) => {
+  const root = await fixture(t);
+  const stateFile = join(root, ".ordiff/workspace.json");
+  const store = new WorkspaceStore({ stateFile });
+  await store.connect(root);
+  await store.cycleAction("general", {
+    text: "Current instructions",
+    expectedRevision: 0,
+  });
+  const text = "x".repeat(50_000) + " preserve this ending";
+  const input = {
+    installationId: "original-profile",
+    feedback: {
+      comments: [
+        {
+          id: "old",
+          path: "code.txt",
+          intent: "keep",
+          text,
+          status: "resolved",
+        },
+        { id: "invalid", path: "", intent: "change", text: "Original draft" },
+      ],
+      general: "Different draft",
+    },
+  };
+  const result = await store.cycleAction("import", input);
+  assert.equal(result.skipped, 2);
+  assert.equal(result.imported, false);
+  const reopened = new WorkspaceStore({ stateFile });
+  await reopened.restore();
+  const retry = await reopened.cycleAction("import", input);
+  assert.deepEqual(retry, result);
+  const { feedback } = reopened.snapshot().cycle;
+  assert.equal(feedback.general, "Current instructions");
+  assert.equal(feedback.comments.length, 1);
+  assert.equal(feedback.comments[0].status, "resolved");
+  assert.ok(feedback.comments[0].text === text);
+});
+
+test("legacy IDs cannot hide distinct drafts with the same text", async (t) => {
+  const store = new WorkspaceStore();
+  await store.connect(await fixture(t));
+  const comment = {
+    id: "note",
+    path: "code.txt",
+    text: "Keep this.",
+    intent: "keep",
+  };
+  await store.cycleAction("comment.create", comment);
+  const result = await store.cycleAction("import", {
+    feedback: { comments: [comment, { ...comment, path: "other.txt" }] },
+  });
+  assert.deepEqual(
+    store.snapshot().cycle.feedback.comments.map((c) => c.path),
+    ["code.txt", "other.txt"],
+  );
+  assert.equal(result.skipped, 0);
+});
 test("agent reports apply only to the published comment revision and never resolve feedback", async (t) => {
   const root = await fixture(t);
   const store = new WorkspaceStore();
@@ -160,7 +502,7 @@ test("agent reports apply only to the published comment revision and never resol
     clientMutationId: "c",
   });
   const b = await store.cycleAction("batch.publish", {
-    commentIds: [c.id],
+    ...(await preview(store.snapshot(), [c.id])),
     clientMutationId: "b",
   });
   await store.cycleAction("batch.report", {
@@ -718,10 +1060,13 @@ test("large text capture and a thousand comments retain complete source and exac
     feedback: { comments, general: "" },
   });
   assert.equal(store.snapshot().cycle.feedback.comments.length, 1000);
-  const batch = await store.cycleAction("batch.publish", {
-    commentIds: comments.map((c) => c.id),
-    includeGeneral: false,
-  });
+  const batch = await store.cycleAction(
+    "batch.publish",
+    await preview(
+      store.snapshot(),
+      comments.map((c) => c.id),
+    ),
+  );
   assert.equal(batch.comments.length, 1000);
   assert.match(batch.markdown, /Request 999/);
 });
