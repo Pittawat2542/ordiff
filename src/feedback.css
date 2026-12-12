@@ -1,7 +1,7 @@
 @layer layout {
   @media (min-width: 1280px) {
     .app-shell.has-feedback {
-      grid-template-columns: 288px minmax(0, 1fr) 348px;
+      --feedback-track: 348px;
     }
   }
   .feedback-rail {

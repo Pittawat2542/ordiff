@@ -91,7 +91,13 @@ export function Sidebar({
     );
   }
   return (
-    <aside className="sidebar" aria-label="Review navigation">
+    <aside
+      id="review-sidebar"
+      className="sidebar"
+      aria-label="Review navigation"
+      aria-hidden={!navigationVisible}
+      inert={!navigationVisible}
+    >
       <div className="brand-row">
         <Brand wordmark />
         <Button

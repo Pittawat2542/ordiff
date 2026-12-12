@@ -88,6 +88,7 @@ const shortcutGroups = [
     title: "During review",
     rows: [
       ["Switch repository", "⌘ + Shift + K"],
+      ["Toggle sidebar on desktop", "⌘ + B"],
       ["Search changes in this repository", "⌘ + K"],
       ["Next / previous section", "J", "K"],
       ["Mark reviewed and continue", "R"],

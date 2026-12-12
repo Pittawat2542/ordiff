@@ -739,6 +739,83 @@ test("reviewing still works when browser storage is unavailable", async () => {
   ).toBeInTheDocument();
 });
 
+test("collapsing the sidebar keeps the review and search intact and remembers the layout", async () => {
+  const view = await sample();
+  const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
+  const navigation = screen.getByRole("complementary", { name: "Review navigation" });
+  expect(toggle).toHaveAttribute("aria-controls", navigation.id);
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const search = screen.getByRole("searchbox", { name: "Search all changes" });
+  fireEvent.change(search, { target: { value: "LOG_LEVEL" } });
+  const diff = screen.getByRole("region", { name: ".env.example code diff" });
+
+  toggle.focus();
+  fireEvent.click(toggle);
+  expect(toggle).toHaveAccessibleName("Expand sidebar");
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveFocus();
+  expect(navigation).toHaveAttribute("inert");
+  expect(screen.queryByRole("searchbox", { name: "Search all changes" })).toBeNull();
+  expect(diff).toBeVisible();
+  fireEvent.click(toggle);
+  expect(search).toHaveValue("LOG_LEVEL");
+  expect(navigation).not.toHaveAttribute("inert");
+  fireEvent.click(toggle);
+  view.unmount();
+
+  await sample();
+  expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
+  fireEvent.keyDown(document.body, { key: "k", metaKey: true });
+  expect(screen.getByRole("searchbox", { name: "Search all changes" })).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Collapse sidebar" })).toBeVisible();
+});
+
+test("the sidebar shortcut respects editors and keeps the feedback panel open", async () => {
+  const original = window.matchMedia;
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query === "(min-width: 1280px)" ? { ...original(query), matches: true } : original(query),
+  );
+  await sample();
+  fireEvent.click(screen.getByRole("button", { name: "Feedback 0 comments" }));
+  const toggle = screen.getByRole("button", { name: "Collapse sidebar" });
+  const search = screen.getByRole("searchbox", { name: "Search all changes" });
+  fireEvent.keyDown(search, { key: "b", metaKey: true });
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+  const changes = screen.getByRole("button", { name: /All changes/ });
+  changes.focus();
+  fireEvent.keyDown(changes, { key: "b", metaKey: true });
+  expect(toggle).toHaveAttribute("aria-expanded", "false");
+  expect(toggle).toHaveFocus();
+  expect(screen.getByRole("complementary", { name: "Review feedback" })).toBeVisible();
+  fireEvent.keyDown(toggle, { key: "b", ctrlKey: true });
+  expect(toggle).toHaveAttribute("aria-expanded", "true");
+});
+
+test("mobile navigation opens independently of the collapsed desktop sidebar", async () => {
+  const media = Object.assign(new EventTarget(), { matches: false });
+  const original = window.matchMedia;
+  vi.stubGlobal("matchMedia", (query: string) =>
+    query === "(max-width: 1023px)" ? media : original(query),
+  );
+  await sample();
+  fireEvent.click(screen.getByRole("button", { name: "Collapse sidebar" }));
+  act(() => {
+    media.matches = true;
+    media.dispatchEvent(new Event("change"));
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+  expect(screen.getByRole("dialog", { name: "Review navigation" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Close navigation" }));
+  fireEvent.keyDown(document.body, { key: "k", ctrlKey: true });
+  expect(screen.getByRole("searchbox", { name: "Search all changes" })).toHaveFocus();
+  act(() => {
+    media.matches = false;
+    media.dispatchEvent(new Event("change"));
+  });
+  expect(screen.queryByRole("dialog", { name: "Review navigation" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Expand sidebar" })).toBeVisible();
+});
+
 test("mobile search opens even when the shortcut arrives before the viewport change event", async () => {
   let matches = false;
   const listeners = new Set<() => void>();

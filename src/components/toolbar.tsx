@@ -12,29 +12,38 @@ import { TextDiffLink } from "./text-diff-link";
 export function Toolbar({
   review,
   repositoryTrigger,
-  navOpen,
+  navigationTrigger,
+  mobile,
+  navigationVisible,
   feedbackOpen,
   wide,
   overflowOpen,
   setOverflowOpen,
-  openNavigation,
+  toggleNavigation,
   toggleFeedback,
   buildPrompt,
   openDialog,
 }: {
   review: ReviewController;
   repositoryTrigger: RefObject<HTMLButtonElement | null>;
-  navOpen: boolean;
+  navigationTrigger: RefObject<HTMLButtonElement | null>;
+  mobile: boolean;
+  navigationVisible: boolean;
   feedbackOpen: boolean;
   wide: boolean;
   overflowOpen: boolean;
   setOverflowOpen: (open: boolean) => void;
-  openNavigation: () => void;
+  toggleNavigation: () => void;
   toggleFeedback: () => void;
   buildPrompt: () => void;
   openDialog: (kind: DialogKind) => void;
 }) {
   const { workspace, theme } = review;
+  const navigation = mobile
+    ? { label: "Open navigation", icon: "menu" }
+    : navigationVisible
+      ? { label: "Collapse sidebar", icon: "collapseSidebar" }
+      : { label: "Expand sidebar", icon: "expandSidebar" };
   const headerRef = useRef<HTMLElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const popoverRef = useRef<HTMLDivElement>(null);
@@ -202,14 +211,18 @@ export function Toolbar({
       <div className="toolbar-location">
         {workspace && (
           <Button
+            ref={navigationTrigger}
             variant="ghost"
-            className="mobile-only"
-            aria-label="Open navigation"
-            aria-controls="navigation-dialog"
-            aria-expanded={navOpen}
-            onClick={openNavigation}
+            size="icon"
+            className={mobile ? undefined : "sidebar-toggle"}
+            aria-label={navigation.label}
+            title={mobile ? navigation.label : `${navigation.label} (⌘/Ctrl+B)`}
+            aria-controls={mobile ? "navigation-dialog" : "review-sidebar"}
+            aria-expanded={navigationVisible}
+            aria-keyshortcuts={mobile ? undefined : "Meta+B Control+B"}
+            onClick={toggleNavigation}
           >
-            <Icon name="menu" />
+            <Icon name={navigation.icon} />
           </Button>
         )}
         <Brand

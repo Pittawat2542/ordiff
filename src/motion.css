@@ -178,12 +178,16 @@
       }
     }
 
-    @media (min-width: 1280px) {
+    @media (min-width: 1024px) {
       .app-shell {
-        transition: grid-template-columns 200ms var(--ease-settle);
+        --layout-duration: 200ms;
+        transition: grid-template-columns var(--layout-duration) var(--ease-settle);
       }
       .app-shell:not(.has-feedback) {
-        transition-duration: var(--motion-exit);
+        --layout-duration: var(--motion-exit);
+      }
+      .app-shell > .sidebar[inert] {
+        transition: visibility 0s var(--layout-duration);
       }
     }
   }

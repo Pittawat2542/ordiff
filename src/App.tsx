@@ -23,11 +23,20 @@ import { Toolbar } from "./components/toolbar";
 import { FeedbackRail } from "./components/feedback-rail";
 import type { ReviewAction, FeedbackAnchor } from "./types";
 
+const sidebarPreference = "ordiff.sidebarCollapsed";
+
 export function App() {
   const review = useReview();
   const [dialog, setDialog] = useState<DialogKind | null>(null);
   const [overflowOpen, setOverflowOpen] = useState(false);
   const [navOpen, setNavOpen] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => {
+    try {
+      return localStorage.getItem(sidebarPreference) === "true";
+    } catch {
+      return false;
+    }
+  });
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [promptOpen, setPromptOpen] = useState(false);
   const [feedbackTab, setFeedbackTab] = useState<"file" | "general">("file");
@@ -51,11 +60,23 @@ export function App() {
     });
   }, []);
   const repositoryTrigger = useRef<HTMLButtonElement>(null);
+  const navigationTrigger = useRef<HTMLButtonElement>(null);
   const deferTrigger = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const focusAfterUndo = useRef(false);
   const { workspace, state, model } = review;
+  const navigationVisible = mobile ? navOpen : !sidebarCollapsed;
+  function updateSidebarCollapsed(collapsed: boolean) {
+    if (collapsed && document.activeElement?.closest("#review-sidebar"))
+      navigationTrigger.current?.focus({ preventScroll: true });
+    setSidebarCollapsed(collapsed);
+    try {
+      localStorage.setItem(sidebarPreference, String(collapsed));
+    } catch {
+      // Keep the layout usable when preferences cannot be saved.
+    }
+  }
   useEffect(() => {
     const media = matchMedia("(min-width: 1280px)");
     const sync = () => setWide(media.matches);
@@ -220,13 +241,12 @@ export function App() {
         setDialog(null);
         setMobile(isMobile);
         setNavOpen(isMobile);
+        if (!isMobile && sidebarCollapsed) updateSidebarCollapsed(false);
         setFocusSearch(true);
         return;
       }
       const target = event.target instanceof Element ? event.target : null;
       if (
-        event.metaKey ||
-        event.ctrlKey ||
         event.altKey ||
         dialog ||
         promptOpen ||
@@ -235,6 +255,13 @@ export function App() {
         target?.closest("input, textarea, select, [contenteditable]")
       )
         return;
+      if (event.metaKey || event.ctrlKey) {
+        if (!workspace || mobile || event.shiftKey || event.key.toLowerCase() !== "b")
+          return;
+        event.preventDefault();
+        if (!event.repeat) updateSidebarCollapsed(!sidebarCollapsed);
+        return;
+      }
       if (event.key === "?") {
         event.preventDefault();
         openDialog("help");
@@ -274,7 +301,7 @@ export function App() {
       openMcp={() => openDialog("mcp")}
       openSummary={() => openDialog("summary")}
       closeNavigation={() => setNavOpen(false)}
-      visible={!mobile || navOpen}
+      visible={navigationVisible}
     />
   );
   const feedbackPanel = workspace && (
@@ -307,16 +334,22 @@ export function App() {
           <div className="workspace-header">
             <Toolbar
               repositoryTrigger={repositoryTrigger}
+              navigationTrigger={navigationTrigger}
               review={review}
-              navOpen={navOpen}
+              mobile={mobile}
+              navigationVisible={navigationVisible}
               feedbackOpen={feedbackOpen}
               wide={wide}
               overflowOpen={overflowOpen}
               setOverflowOpen={setOverflowOpen}
-              openNavigation={() => {
+              toggleNavigation={() => {
                 setOverflowOpen(false);
-                setFeedbackOpen(false);
-                setNavOpen(true);
+                if (mobile) {
+                  setFeedbackOpen(false);
+                  setNavOpen(true);
+                } else {
+                  updateSidebarCollapsed(!sidebarCollapsed);
+                }
               }}
               toggleFeedback={() => {
                 setOverflowOpen(false);

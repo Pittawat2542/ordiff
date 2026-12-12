@@ -320,10 +320,24 @@
 }
 @layer layout {
   .app-shell {
+    --sidebar-width: 288px;
     display: grid;
-    grid-template-columns: 288px minmax(0, 1fr) 0;
+    grid-template-columns:
+      var(--sidebar-track, var(--sidebar-width)) minmax(0, 1fr)
+      var(--feedback-track, 0px);
     block-size: 100dvh;
     background: var(--app);
+  }
+  .app-shell:has(> .sidebar[inert]) {
+    --sidebar-track: 0px;
+  }
+  /* Slide the whole sidebar without reflowing its labels as the track shrinks. */
+  .app-shell > .sidebar {
+    inline-size: var(--sidebar-width);
+    justify-self: end;
+  }
+  .app-shell > .sidebar[inert] {
+    visibility: hidden;
   }
   .onboarding-mode {
     grid-template-columns: minmax(0, 1fr);
@@ -391,6 +405,13 @@
     font-size: 13px;
     white-space: nowrap;
     color: var(--muted);
+  }
+  .sidebar-toggle {
+    margin-inline-start: -8px;
+  }
+  .sidebar-toggle .icon {
+    inline-size: 20px;
+    block-size: 20px;
   }
   .toolbar-repo {
     font-weight: 500;
