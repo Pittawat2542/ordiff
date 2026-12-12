@@ -1,6 +1,36 @@
 # Developing Ordiff
 
-Ordiff uses React, TypeScript, Vite, Tailwind CSS, and locally owned shadcn/ui controls. The Git API and MCP server are Node.js modules. Use Node.js 22.13 or later, Git and `npm ci` for a clean install. CI and desktop preparation use `package-lock.json`. Keep the pnpm lockfile and overrides in sync for contributors using pnpm. ExcelJS uses the browser build in its worker. Its Node dependencies have scoped overrides for glob, unzipper and uuid. Recheck real XLSX parsing and both lockfiles when updating them.
+Ordiff uses React, TypeScript, Vite, Tailwind CSS, and locally owned shadcn/ui controls. The Git API and MCP server are Node.js modules.
+
+## Run the workspace
+
+Install Node.js 22.13 or later and Git. From the checkout root, run the following commands.
+
+```sh
+npm ci
+npm run dev
+```
+
+Open [the workspace](http://127.0.0.1:5173) and [try a sample review](../README.md#try-a-review-without-a-repository). Vite serves the UI and API together. Stop it with Ctrl+C before switching to `npm run build` followed by `npm run preview`. Both servers require port 5173 and share the checkout’s `.ordiff/` directory. If the backend reports `DATA_LOCKED`, close the other process using that directory before retrying.
+
+### Test with isolated data
+
+Use the production bundle and a temporary data directory to test imports, cleanup or recovery. In a POSIX shell, run the following commands.
+
+```sh
+npm run build &&
+  data_dir="$(mktemp -d)" &&
+  printf 'Test data in %s\n' "$data_dir" &&
+  ORDIFF_DATA_DIR="$data_dir" ORDIFF_PORT=0 node server/desktop.js
+```
+
+Keep stdin open. Open the `url` from the server’s JSON output in a fresh browser profile and use a disposable Git checkout. Port `0` lets the OS pick a free port. Stop with Ctrl+C. The printed directory retains test snapshots and feedback until removed.
+
+Keep `ORDIFF_DATA_DIR` set for this command. Without it, `server/desktop.js` uses the desktop app’s data directory. Vite always uses `.ordiff/` in this checkout.
+
+### Dependency updates
+
+CI and desktop preparation use `package-lock.json`. Keep the pnpm lockfile and overrides in sync for contributors using pnpm. ExcelJS uses the browser build in its worker. Its Node dependencies have scoped overrides for glob, unzipper and uuid. Recheck real XLSX parsing and both lockfiles when updating them.
 
 ## Source layout
 
@@ -47,7 +77,7 @@ Cycle writes carry a `clientMutationId`. The writing client uses the matching PO
 
 `server/review-store.js` owns snapshots, comparison-scoped passes, comments, batches, reports, and plan revisions. `server/cycle-api.js` exposes resource endpoints and the transitional `/api/cycle` adapter. `shared/contracts.js` supplies Zod validation and inferred frontend types. Snapshot capture and Git resolution stay in `server/git.js`; source serving stays in `server/files.js`. The standalone text utility sends no text to these endpoints.
 
-The shared repository chooser is in `src/components/repository-chooser.tsx`. Full workspace responses and mutation responses include `recentRepositories: { name, path }[]`. The workspace store persists up to ten canonical repository roots alongside `path` and `plan`; explicit successful opens update recency, while restoration does not. Legacy state seeds history from an accessible active repository. `POST /api/recent-repositories/remove` accepts `{ path }`, persists removal, and publishes a revision without changing the active review or plan. Client history updates use the same request-generation guard as workspace selection.
+The shared repository chooser is in `src/components/repository-chooser.tsx`. Full workspace responses and mutation responses include `recentRepositories: { name, path }[]`. The `recentRepositories` list holds up to ten canonical roots. Explicit opens update recency and restoration preserves the order. The separate `repositories` registry backs the switcher and tracks each checkout’s comparison and unread activity. Removing a recent entry hides it in the registry and preserves its review data. Legacy state seeds history from an accessible active repository. `POST /api/recent-repositories/remove` accepts `{ path }`, persists removal, and publishes a revision without changing the active review or plan. Client history updates use the same request-generation guard as workspace selection.
 
 `GET /api/directories?path=…&showHidden=true` returns `{ path, parentPath, homePath, breadcrumbs, directories }`. Breadcrumbs and directories contain `{ name, path }`; paths are absolute, and `parentPath` is null at the filesystem root. The endpoint reads one directory level, sorts folders by name, includes directory symlinks, and omits hidden folders unless requested. An omitted path uses the home directory; `~` and `~/…` are supported. Directory requests use the same loopback and same-origin checks as repository requests, never invoke Git, and never change workspace state. The chooser cancels superseded requests and falls back home if its initial folder is inaccessible.
 
@@ -100,7 +130,14 @@ Text pages and lists are bounded. Diff display pages mount at most 500 canonical
 
 Integration tests bind loopback ports and launch Git and Node workers. Browser checks should cover both appearances, desktop and drawer layouts, keyboard focus, long paths, empty and completed reviews, stale plans, and failed previews. For comparison changes, inspect both revisions and ensure zoom, page navigation, worksheet selection, downloads, and retries remain scoped to their pane.
 
-For isolated browser checks, run `npm run build` and then `ORDIFF_DATA_DIR="$(mktemp -d)" ORDIFF_PORT=0 node server/desktop.js`. Keep stdin open, use the printed loopback URL in a fresh browser profile and stop the process with Ctrl+C. Vite's development and preview servers use the checkout's real `.ordiff/` directory. Use disposable Git checkouts for test edits. The [CI workflow](../.github/workflows/verify.yml) runs tests, the type-checked production build, audits and macOS packaging. Hardware-dependent benchmarks run separately.
+For a focused check of the review workflow, run the integration and review-cycle tests from the checkout root.
+
+```sh
+node_modules/.bin/tsx --test tests/integration.test.js tests/review-cycle.test.js
+npm run test:ui -- tests/ui/app.test.tsx tests/ui/review-cycle.test.tsx
+```
+
+The [CI workflow](../.github/workflows/verify.yml) runs tests, the type-checked production build, audits and macOS packaging. Hardware-dependent benchmarks run separately.
 
 ## Performance budgets
 
