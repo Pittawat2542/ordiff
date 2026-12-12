@@ -73,7 +73,7 @@ export default function TextDiff() {
       history(),
       drawSelection(),
       keymap.of([...defaultKeymap, ...historyKeymap]),
-      placeholder(`Paste ${label.toLowerCase()} text here…`),
+      placeholder("Paste text…"),
       EditorView.contentAttributes.of({
         "aria-label": `${label} text`,
         "aria-multiline": "true",
@@ -185,9 +185,7 @@ export default function TextDiff() {
         <a href="/" className="utility-brand" aria-label="Ordiff home">
           <Brand wordmark />
         </a>
-        <span className="utility-breadcrumb">
-          / <span>Utilities</span>
-        </span>
+        <h1>Text diff</h1>
         <Button
           variant="ghost"
           aria-label={`Switch to ${theme === "light" ? "dark" : "light"} appearance`}
@@ -198,21 +196,12 @@ export default function TextDiff() {
         </Button>
       </header>
       <main className="text-diff-main">
-        <div className="text-diff-intro">
-          <div>
-            <p className="eyebrow">ORDIFF UTILITY</p>
-            <h1>Text diff</h1>
-            <p>Paste two versions. See what changed.</p>
-          </div>
-          <span className="utility-local">
-            <Icon name="lock" />
-            Only in this tab
-          </span>
-        </div>
         <section className="text-diff-card" aria-label="Text comparison">
           <div className="text-diff-controls">
             <div className="text-diff-actions">
               <Button
+                aria-label="Swap"
+                title="Swap"
                 variant="secondary"
                 disabled={!stats.hasText}
                 onClick={() => {
@@ -225,22 +214,27 @@ export default function TextDiff() {
                 }}
               >
                 <Icon name="swap" />
-                Swap
+                <span>Swap</span>
               </Button>
               <Button
+                aria-label="Wrap lines"
+                title="Wrap lines"
                 variant="secondary"
                 aria-pressed={wrapped}
                 onClick={() => setWrapped(!wrapped)}
               >
                 <Icon name="wrap" />
-                Wrap lines
+                <span>Wrap lines</span>
               </Button>
               <Button
+                aria-label="Clear both"
+                title="Clear both"
                 variant="link"
                 disabled={!stats.hasText}
                 onClick={() => replaceBoth("", "")}
               >
-                Clear both
+                <Icon name="trash" />
+                <span>Clear both</span>
               </Button>
             </div>
             <div
@@ -309,7 +303,8 @@ export default function TextDiff() {
           </div>
         </section>
         <p className="text-diff-footnote">
-          Text stays in this browser tab. Reloading clears both panes.
+          <Icon name="lock" /> Text stays in this browser tab. Reloading clears
+          both panes.
         </p>
       </main>
     </div>
