@@ -1,3 +1,6 @@
+export const MAX_GENERAL_LENGTH = 50_000;
+export const MAX_COMMENT_LENGTH = 50_000;
+
 export function formatPrompt(workspace, files, general, feedbackStatus) {
   const intentLabels = { change: "Change", keep: "Keep", note: "Note" };
   const sectionReference = (section) =>

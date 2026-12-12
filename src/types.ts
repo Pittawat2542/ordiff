@@ -143,6 +143,7 @@ export interface ReviewState {
   activeId: string | null;
   reviewed: string[];
   deferred?: string[];
+  deferNotes?: Record<string, string>;
   pathFilter?: string;
   changeFilter?: string;
   feedbackOnly?: boolean;
@@ -155,7 +156,7 @@ export interface ReviewState {
 }
 
 export type ReviewAction =
-  | { type: "defer"; id: string }
+  | { type: "defer"; id: string; note?: string }
   | {
       type: "facets";
       pathFilter?: string;
@@ -204,6 +205,7 @@ export interface WorkspaceResponse {
   revision: number;
   workspace: Workspace | null;
   unchanged?: boolean;
+  restoreError?: string;
   defaultPath?: string;
   mcpConfig?: McpConfig | null;
   recentRepositories?: RecentRepository[];
@@ -213,6 +215,7 @@ export interface WorkspaceResponse {
 
 export type CycleDecision = z.infer<typeof decisionSchema>;
 export interface ReviewCycle {
+  resetId?: string | null;
   pass: {
     id: string;
     snapshotId: string;
@@ -258,5 +261,5 @@ export interface ReviewCycle {
     snapshotId: string;
   }[];
   batches: { id: string; status: string; count: number; createdAt: string }[];
-  storage: { bytes: number; snapshots: number };
+  storage: { bytes: number; snapshots: number; warning?: string };
 }

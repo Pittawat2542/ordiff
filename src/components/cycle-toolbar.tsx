@@ -166,7 +166,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
               const data = await post(`/api/comparisons/${w.comparisonId}/activate`, {
                 snapshotId: cycle.latestSnapshotId, expectedPassId: cycle.pass.id,
               });
-              review.applyWorkspace(data.workspace);
+              review.applyWorkspace(data.workspace, data.revision);
             })}
           >
             Review update
@@ -235,7 +235,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                       ? { kind, baseRef: before, headRef: after }
                       : { kind, beforeRef: before, afterRef: after };
                 const data = await post("/api/comparisons", { spec });
-                review.applyWorkspace(data.workspace);
+                review.applyWorkspace(data.workspace, data.revision);
                 setDialog(null);
               });
             }}
@@ -647,7 +647,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                         },
                       );
                       current = data.workspace;
-                      review.applyWorkspace(current);
+                      review.applyWorkspace(current, data.revision);
                     }
                     const data = await cycleRequest(current, "plan.accept", {
                       id: proposal.id,
@@ -656,7 +656,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                           ? expectedPlan
                           : current.cycle!.pass.planRevision,
                     });
-                    review.applyWorkspace(data.workspace);
+                    review.applyWorkspace(data.workspace, data.revision);
                     setDialog(null);
                   })
                 }

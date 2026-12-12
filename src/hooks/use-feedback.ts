@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { MAX_COMMENT_LENGTH } from "../../shared/prompt.js";
 import {
   captureSection,
   createFeedback,
@@ -14,6 +15,7 @@ import type {
   FeedbackState,
   ReviewState,
   Workspace,
+  WorkspaceResponse,
 } from "../types";
 type Patch = Partial<
   Pick<FeedbackComment, "text" | "intent" | "section" | "anchor" | "status">
@@ -29,7 +31,85 @@ type Pending = {
   text?: string;
 };
 type ServerFeedback = FeedbackState & { revision?: number };
+type Outbox = {
+  repositoryId?: string;
+  resetId: string | null;
+  savedDraft: string | null;
+  edits: Map<string, Pending>;
+  timer?: ReturnType<typeof setTimeout>;
+  running?: AbortController;
+  sending?: string;
+  error?: string;
+  legacy?: { message: string; raw: string };
+};
+type SaveResponse = WorkspaceResponse & {
+  accepted?: boolean;
+  result?: unknown;
+};
+type FeedbackClient = {
+  request: (
+    workspace: Workspace,
+    action: string,
+    input: Record<string, unknown>,
+    signal?: AbortSignal,
+  ) => Promise<SaveResponse>;
+  recover: (workspace: Workspace) => Promise<SaveResponse>;
+};
 const fields = ["text", "intent", "status", "section", "anchor"] as const;
+// Preserve an explicit clear across JSON round trips. An omitted field means
+// "leave this value alone" both when overlaying drafts and when saving them.
+function encodePatch(patch: Patch = {}) {
+  return Object.fromEntries(
+    Object.entries(patch).map(([field, value]) => [field, value ?? null]),
+  );
+}
+
+function acknowledge(
+  edits: Map<string, Pending>,
+  sent: Pending,
+  server: FeedbackState & { revision: number },
+) {
+  const pending = edits.get(sent.id);
+  if (!pending) return;
+  const current = server.comments.find((comment) => comment.id === sent.id);
+  const newer = pending.generation !== sent.generation;
+  if (current && (pending.kind === "create" || pending.kind === "update")) {
+    // Editing content reopens the comment. A subsequent resolve must be a
+    // separate status-only update, even when both edits were debounced.
+    const creating = pending.kind === "create";
+    const desired = (creating ? pending.comment : pending.patch) ?? {};
+    const reopened =
+      current.status === "open" &&
+      desired.status &&
+      desired.status !== "open" &&
+      (creating || Object.keys(desired).some((k) => k !== "status"));
+    const remaining = fields.filter((field) => {
+      if (!newer && !(reopened && field === "status")) return false;
+      if (!creating && !Object.hasOwn(desired, field)) return false;
+      if (field !== "anchor" && field !== "section")
+        return desired[field] !== current[field];
+      return JSON.stringify(desired[field]) !== JSON.stringify(current[field]);
+    });
+    if (remaining.length) {
+      edits.set(sent.id, {
+        ...pending,
+        kind: "update",
+        patch: Object.fromEntries(
+          remaining.map((field) => [field, desired[field]]),
+        ),
+        expectedRevision: current.revision ?? 0,
+        mutationId: newer ? pending.mutationId : crypto.randomUUID(),
+      });
+      return;
+    }
+  } else if (newer) {
+    pending.expectedRevision =
+      sent.kind === "general" ? server.revision : (current?.revision ?? 0);
+    return;
+  }
+  edits.delete(sent.id);
+}
+
 function overlay(
   server: ServerFeedback,
   edits: Map<string, Pending>,
@@ -55,31 +135,32 @@ function overlay(
 export function useFeedback(
   workspace: Workspace | null,
   review: ReviewState,
-  applyWorkspace?: (workspace: Workspace | null) => void,
+  client?: FeedbackClient,
 ) {
   const records = useRef(new Map<string, FeedbackState>()),
     servers = useRef(new Map<string, ServerFeedback>()),
-    outboxes = useRef(new Map<string, Map<string, Pending>>()),
-    statuses = useRef(
-      new Map<string, { message: string; conflict: boolean }>(),
-    );
-  const running = useRef(false),
-    timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined),
-    latest = useRef(workspace);
-  latest.current = workspace;
+    outboxes = useRef(new Map<string, Outbox>());
   const [, render] = useState(0),
     [storageAvailable, setStorageAvailable] = useState(true);
   const key = workspace
     ? `ordiff.feedback.v1.${workspace.repo.source === "demo" ? "demo" : workspace.comparisonId || workspace.repo.path}`
     : "";
-  const currentKey = useRef(key);
-  currentKey.current = key;
+  const resetId = workspace?.cycle?.resetId ?? null;
+  const request: FeedbackClient["request"] = client?.request ?? cycleRequest;
   if (key && !records.current.has(key)) {
     let saved: unknown,
-      draft: { state?: FeedbackState; edits?: Pending[] } | null = null;
+      savedDraft: string | null = null,
+      draft: {
+        resetId?: string | null;
+        edits?: Pending[];
+        general?: string;
+        revision?: number;
+      } | null = null;
     try {
       saved = JSON.parse(localStorage.getItem(key) || "null");
-      draft = JSON.parse(localStorage.getItem(`${key}.draft`) || "null");
+      savedDraft = localStorage.getItem(`${key}.draft`);
+      draft = JSON.parse(savedDraft || "null");
+      if (draft && (draft.resetId ?? null) !== resetId) draft = null;
     } catch {
       /* use durable server records */
     }
@@ -94,11 +175,26 @@ export function useFeedback(
         if (
           edit &&
           ["create", "update", "delete", "general"].includes(edit.kind)
-        )
+        ) {
+          if (edit.patch?.anchor === null) edit.patch.anchor = undefined;
+          if (edit.patch?.section === null) edit.patch.section = undefined;
           edits.set(edit.id, edit);
+        }
     } else if (draft) {
       // Recover early-format drafts conservatively, retaining their captured revisions.
       const recovered = createFeedback(draft);
+      if (
+        typeof draft.general === "string" &&
+        recovered.general !== server.general
+      )
+        edits.set("$general", {
+          kind: "general",
+          id: "$general",
+          text: recovered.general,
+          expectedRevision: draft.revision ?? 0,
+          generation: 1,
+          mutationId: crypto.randomUUID(),
+        });
       for (const comment of recovered.comments) {
         const current = server.comments.find((c) => c.id === comment.id);
         if (JSON.stringify(current) !== JSON.stringify(comment))
@@ -115,87 +211,193 @@ export function useFeedback(
           });
       }
     }
-    outboxes.current.set(key, edits);
-    records.current.set(key, edits.size ? overlay(server, edits) : server);
-    statuses.current.set(key, {
-      message: edits.size ? "Recovered unsaved draft — Retry" : "Saved locally",
-      conflict: edits.size > 0,
+    outboxes.current.set(key, {
+      repositoryId: workspace?.repositoryId,
+      resetId,
+      savedDraft: draft ? savedDraft : null,
+      edits,
+      error: edits.size ? "Recovered unsaved draft — Retry" : undefined,
     });
+    records.current.set(key, edits.size ? overlay(server, edits) : server);
   }
   const state = records.current.get(key) || createFeedback();
-  function notify(k: string, message: string, conflict = false) {
-    statuses.current.set(k, { message, conflict });
+  const queue = outboxes.current.get(key);
+  function notify(error?: string) {
+    if (queue) queue.error = error;
     render((n) => n + 1);
   }
-  function save(k: string) {
+  function save(acknowledging = false) {
+    if (!queue || outboxes.current.get(key) !== queue) return;
     try {
-      const value = records.current.get(k);
-      localStorage.setItem(k, JSON.stringify(value));
-      const edits = [...(outboxes.current.get(k)?.values() || [])];
-      if (edits.length)
-        localStorage.setItem(
-          `${k}.draft`,
-          JSON.stringify({ state: value, edits }),
-        );
-      else localStorage.removeItem(`${k}.draft`);
+      // Real reviews live in the checkout store. Only unsent changes need a
+      // browser copy, while the sample has no server-side storage.
+      if (!workspace?.cycle) {
+        localStorage.setItem(key, JSON.stringify(records.current.get(key)));
+        return;
+      }
+      localStorage.removeItem(key);
+      const draftKey = `${key}.draft`;
+      // A delayed response must not replace a newer draft from another tab.
+      // Compare the exact snapshot, including each edit's mutation ID.
+      if (
+        (acknowledging || !queue.edits.size) &&
+        localStorage.getItem(draftKey) !== queue.savedDraft
+      )
+        return;
+      const edits = [...queue.edits.values()].map((edit) =>
+        edit.patch ? { ...edit, patch: encodePatch(edit.patch) } : edit,
+      );
+      const draft = edits.length ? JSON.stringify({ resetId, edits }) : null;
+      if (draft) localStorage.setItem(draftKey, draft);
+      else localStorage.removeItem(draftKey);
+      queue.savedDraft = draft;
+    } catch {
+      setStorageAvailable(false);
+    }
+  }
+  function resetRepository(w: Workspace, comparisonIds?: string[]) {
+    const ids = new Set(comparisonIds);
+    if (w.comparisonId) ids.add(w.comparisonId);
+    for (const [k, box] of outboxes.current) {
+      if (!w.repositoryId || box.repositoryId !== w.repositoryId) continue;
+      if (!comparisonIds && box.resetId === w.cycle?.resetId) continue;
+      ids.add(k.slice("ordiff.feedback.v1.".length));
+      clearTimeout(box.timer);
+      box.running?.abort();
+      outboxes.current.delete(k);
+      records.current.delete(k);
+      servers.current.delete(k);
+    }
+    render((n) => n + 1);
+    // Only the tab that confirmed deletion clears shared browser storage.
+    // Another tab may resume much later, after new drafts have been written.
+    if (!comparisonIds) return;
+    try {
+      for (const id of [...ids, w.repo.path]) {
+        localStorage.removeItem(`ordiff.feedback.v1.${id}`);
+        localStorage.removeItem(`ordiff.feedback.v1.${id}.draft`);
+        localStorage.removeItem(`ordiff.imported.${w.repositoryId}.${id}`);
+      }
+      localStorage.removeItem(`ordiff.review.v2.${w.repo.path}`);
+      for (const k of Object.keys(localStorage)) {
+        if (k.startsWith("ordiff.navigation.") && ids.has(k.split(".")[2]))
+          localStorage.removeItem(k);
+      }
     } catch {
       setStorageAvailable(false);
     }
   }
   useEffect(() => {
-    if (!workspace?.cycle || !key) return;
+    if (!workspace?.cycle || !queue) return;
+    if (queue.resetId !== resetId) {
+      resetRepository(workspace);
+      return;
+    }
     servers.current.set(key, structuredClone(workspace.cycle.feedback));
-    records.current.set(
-      key,
-      overlay(workspace.cycle.feedback, outboxes.current.get(key)!),
-    );
+    records.current.set(key, overlay(workspace.cycle.feedback, queue.edits));
     render((n) => n + 1);
-  }, [workspace?.cycle?.feedback, key]);
+  }, [workspace?.cycle?.feedback, key, queue, resetId]);
   useEffect(() => {
-    if (!workspace?.cycle || workspace.comparison?.kind !== "working-tree")
+    if (
+      !queue ||
+      !workspace?.cycle ||
+      workspace.comparison?.kind !== "working-tree"
+    )
       return;
     const marker = `ordiff.imported.${workspace.repositoryId}.${workspace.comparisonId}`;
+    let raw = "";
+    function warn(message: string) {
+      if (!queue || outboxes.current.get(key) !== queue) return;
+      queue.legacy = { message, raw };
+      render((n) => n + 1);
+    }
     try {
-      if (localStorage.getItem(marker)) return;
-      const saved = JSON.parse(
-          localStorage.getItem(`ordiff.feedback.v1.${workspace.repo.path}`) ||
-            "null",
-        ),
-        savedReview = JSON.parse(
-          localStorage.getItem(`ordiff.review.v2.${workspace.repo.path}`) ||
-            "null",
+      const completed = localStorage.getItem(marker);
+      if (completed === "complete") return;
+      const feedbackText = localStorage.getItem(
+        `ordiff.feedback.v1.${workspace.repo.path}`,
+      );
+      const reviewText = localStorage.getItem(
+        `ordiff.review.v2.${workspace.repo.path}`,
+      );
+      if (!feedbackText && !reviewText) return;
+      raw = [feedbackText, reviewText].filter(Boolean).join("\n\n");
+      const saved = JSON.parse(feedbackText ?? "null");
+      const savedReview = JSON.parse(reviewText ?? "null");
+      const notes = savedReview?.notes || {};
+      const feedback = createFeedback(saved, workspace, notes);
+      const dropped =
+        (saved?.comments != null &&
+          (!Array.isArray(saved.comments) ||
+            saved.comments.length !== feedback.comments.length)) ||
+        (saved?.general != null && typeof saved.general !== "string") ||
+        Object.entries(notes).some(
+          ([id, note]) =>
+            typeof note !== "string" ||
+            (note.trim() &&
+              !feedback.comments.some(
+                (c) => c.id === `legacy-${id}` && c.text === note,
+              )),
         );
+      const warning =
+        "Some older drafts could not be imported. Copy any missing feedback from the original.";
+      if (completed) {
+        // Earlier versions silently marked invalid and oversized drafts as
+        // imported. Offer the original without restoring deleted comments.
+        if (
+          dropped ||
+          feedback.comments.some(
+            (comment) =>
+              comment.text.length > MAX_COMMENT_LENGTH &&
+              !workspace.cycle!.feedback.comments.some(
+                (c) => c.path === comment.path && c.text === comment.text,
+              ),
+          )
+        )
+          warn(warning);
+        return;
+      }
       let installationId = localStorage.getItem("ordiff.installation");
       if (!installationId) {
         installationId = crypto.randomUUID();
         localStorage.setItem("ordiff.installation", installationId);
       }
-      void cycleRequest(workspace, "import", {
+      void request(workspace, "import", {
         installationId,
-        feedback: createFeedback(saved, workspace, savedReview?.notes || {}),
+        feedback,
         review: savedReview,
       })
-        .then((data) => {
-          localStorage.setItem(marker, "true");
-          if (latest.current?.comparisonId === workspace.comparisonId)
-            applyWorkspace?.(data.workspace);
+        .then(({ result }) => {
+          if (outboxes.current.get(key) !== queue) return;
+          if (dropped || (result as { skipped?: number } | undefined)?.skipped)
+            warn(warning);
+          else localStorage.setItem(marker, "complete");
         })
-        .catch((error) => notify(key, error.message, true));
+        .catch((error) =>
+          warn(`Couldn’t import older drafts. ${error.message}`),
+        );
     } catch {
-      setStorageAvailable(false);
+      if (raw)
+        warn(
+          "Couldn’t read older drafts. Copy any missing feedback from the original.",
+        );
+      else setStorageAvailable(false);
     }
   }, [workspace?.comparisonId]);
   async function flush() {
-    clearTimeout(timer.current);
-    const w = latest.current,
-      k = currentKey.current,
-      edits = outboxes.current.get(k);
-    if (!w?.cycle || !edits?.size || running.current) return;
-    running.current = true;
-    notify(k, "Saving…");
-    let failed = false;
+    if (!workspace?.cycle || !queue || outboxes.current.get(key) !== queue)
+      return;
+    clearTimeout(queue.timer);
+    const { edits } = queue;
+    if (!edits.size || queue.running) return;
+    const controller = new AbortController();
+    queue.running = controller;
+    notify();
     try {
-      for (const sent of [...edits.values()].map((e) => structuredClone(e))) {
+      for (const id of [...edits.keys()]) {
+        const sent = edits.get(id);
+        if (!sent) continue;
+        queue.sending = id;
         let action: string, input: Record<string, unknown>;
         if (sent.kind === "create") {
           action = "comment.create";
@@ -205,12 +407,7 @@ export function useFeedback(
           input = {
             id: sent.id,
             expectedRevision: sent.expectedRevision,
-            patch: Object.fromEntries(
-              Object.entries(sent.patch || {}).map(([field, value]) => [
-                field,
-                value === undefined ? null : value,
-              ]),
-            ),
+            patch: encodePatch(sent.patch),
           };
         } else if (sent.kind === "delete") {
           action = "comment.delete";
@@ -219,65 +416,61 @@ export function useFeedback(
           action = "general";
           input = { text: sent.text, expectedRevision: sent.expectedRevision };
         }
-        const data = await cycleRequest(w, action, {
-          ...input,
-          clientMutationId: sent.mutationId,
-        });
+        const data = await request(
+          workspace,
+          action,
+          {
+            ...input,
+            clientMutationId: sent.mutationId,
+          },
+          controller.signal,
+        );
+        if (controller.signal.aborted) return;
         const server = data.workspace!.cycle!.feedback;
-        servers.current.set(k, server);
-        const pending = edits.get(sent.id);
-        if (pending?.generation === sent.generation) edits.delete(sent.id);
-        else if (pending) {
-          pending.expectedRevision =
-            sent.kind === "general"
-              ? server.revision
-              : server.comments.find((c) => c.id === sent.id)?.revision || 0;
-          if (pending.kind === "create" && sent.kind === "create") {
-            pending.kind = "update";
-            pending.patch = Object.fromEntries(
-              fields.map((field) => [field, pending.comment?.[field]]),
-            );
-            delete pending.comment;
-          }
-        }
-        records.current.set(k, overlay(server, edits));
-        save(k);
-        if (latest.current?.comparisonId === w.comparisonId)
-          applyWorkspace?.(data.workspace);
+        if (data.accepted !== false) servers.current.set(key, server);
+        acknowledge(edits, sent, server);
+        records.current.set(key, overlay(servers.current.get(key)!, edits));
+        save(true);
       }
-      notify(k, edits.size ? "Saving…" : "Saved locally");
     } catch (error) {
-      failed = true;
+      if (controller.signal.aborted) return;
       try {
-        const response = await fetch("/api/workspace");
-        const data = await response.json();
-        if (response.ok && data.workspace?.comparisonId === w.comparisonId) {
-          servers.current.set(k, data.workspace.cycle.feedback);
-          if (latest.current?.comparisonId === w.comparisonId)
-            applyWorkspace?.(data.workspace);
-        }
+        const data = client
+          ? await client.recover(workspace)
+          : await (await fetch("/api/workspace")).json();
+        if (
+          !controller.signal.aborted &&
+          data.accepted !== false &&
+          data.workspace?.comparisonId === workspace.comparisonId
+        )
+          servers.current.set(key, data.workspace.cycle.feedback);
       } catch {
         /* retain captured revisions until reconnect */
       }
-      notify(
-        k,
-        error instanceof Error ? error.message : "Save failed — Retry",
-        true,
-      );
+      if (!controller.signal.aborted)
+        queue.error =
+          error instanceof Error ? error.message : "Save failed — Retry";
     } finally {
-      running.current = false;
-      render((n) => n + 1);
-      if (!failed && outboxes.current.get(currentKey.current)?.size)
-        timer.current = setTimeout(() => void flush(), 400);
+      queue.running = undefined;
+      queue.sending = undefined;
+      if (!controller.signal.aborted) {
+        render((n) => n + 1);
+        if (!queue.error && edits.size) schedule(queue);
+      }
     }
   }
+  function schedule(box: Outbox) {
+    clearTimeout(box.timer);
+    if (box.edits.size && !box.running)
+      box.timer = setTimeout(() => void flush(), 400);
+  }
   function dispatch(action: FeedbackAction) {
-    if (!key) return;
+    if (!queue || outboxes.current.get(key) !== queue) return;
     const previous = records.current.get(key)!,
       next = reduceFeedback(previous, action);
     records.current.set(key, next);
     if (workspace?.cycle) {
-      const edits = outboxes.current.get(key)!,
+      const edits = queue.edits,
         id =
           action.type === "general"
             ? "$general"
@@ -325,17 +518,24 @@ export function useFeedback(
       if (
         action.type === "remove" &&
         existing?.kind === "create" &&
-        !running.current
+        queue.sending !== id
       )
         edits.delete(id);
       else edits.set(id, edit);
-      notify(key, "Saving…");
-      clearTimeout(timer.current);
-      timer.current = setTimeout(() => void flush(), 400);
+      notify();
+      schedule(queue);
     } else render((n) => n + 1);
-    save(key);
+    save();
   }
-  useEffect(() => () => clearTimeout(timer.current), []);
+  useEffect(
+    () => () => {
+      for (const box of outboxes.current.values()) {
+        clearTimeout(box.timer);
+        box.running?.abort();
+      }
+    },
+    [],
+  );
   function add(
     section: DiffSection,
     scope: "file" | "section",
@@ -375,18 +575,18 @@ export function useFeedback(
         },
       });
   }
-  const files = feedbackFiles(state),
-    status = statuses.current.get(key) || {
-      message: "Saved locally",
-      conflict: false,
-    };
+  const files = feedbackFiles(state);
+  const saving = !!(queue?.edits.size || queue?.running);
   return {
     state,
     files,
     key,
     storageAvailable,
-    saveStatus: status.message,
-    conflict: status.conflict,
+    legacy: queue?.legacy,
+    saveStatus: queue?.error || (saving ? "Saving…" : "Saved locally"),
+    conflict: !!queue?.error,
+    canPublish: !queue?.error && !saving,
+    resetRepository,
     flush,
     dispatch,
     add,
@@ -395,16 +595,16 @@ export function useFeedback(
     useLatest: () => {
       const server = servers.current.get(key);
       if (server) {
-        outboxes.current.get(key)?.clear();
+        queue?.edits.clear();
         records.current.set(key, structuredClone(server));
-        save(key);
-        notify(key, "Saved locally");
+        save();
+        notify();
       }
     },
     saveAsCopies: () => {
       const server = servers.current.get(key) || createFeedback(),
         desired = records.current.get(key)!,
-        edits = outboxes.current.get(key)!;
+        edits = queue!.edits;
       const changedIds = new Set(edits.keys());
       edits.clear();
       records.current.set(key, structuredClone(server));

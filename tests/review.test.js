@@ -98,3 +98,22 @@ test('setting a review decision is idempotent and does not affect another hunk i
   assert.deepEqual(state.reviewed, []);
   assert.equal(reduceReview(state, { type: 'set-reviewed', id: 'missing', reviewed: true }), state);
 });
+
+test('search reuses the normalized text of an unchanged section across queries', () => {
+  let reads = 0;
+  const model = createReviewModel({
+    version: 'v1', groups: [],
+    sections: [{ id: 'file', path: 'file.txt', lines: [{ get text() { reads++; return 'Needle'; } }] }],
+  });
+  const state = model.createReview();
+  for (const query of ['needle', 'NEE', 'absent']) {
+    const filtered = { ...state, query };
+    assert.equal(model.getVisibleSections(filtered).length, query === 'absent' ? 0 : 1);
+  }
+  assert.equal(reads, 1);
+});
+
+test('the active section cannot reference a hidden search result', () => {
+  const state = reduceReview(createReview(), { type: 'search', query: 'not-a-match-anywhere' });
+  assert.equal(getActiveSection(state), undefined);
+});

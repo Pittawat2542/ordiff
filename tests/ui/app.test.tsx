@@ -465,6 +465,8 @@ test("connects Git, retains it after a failed connection, shows MCP setup, and d
         return JSON.parse(String(options?.body)).path === "/bad"
           ? json({ error: "Not a Git repository." }, 400)
           : json({ revision: 1, workspace: repo });
+      if (url === "/api/disconnect")
+        return json({ revision: 2, workspace: null });
       return json({
         revision: 0,
         workspace: null,

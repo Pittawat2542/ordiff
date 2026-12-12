@@ -668,6 +668,6 @@ test("a late review update cannot replace a newly selected checkout", async () =
   await waitFor(() => expect(result.current.workspace?.repo.name).toBe("current"));
   const oldController = result.current;
   await act(() => result.current.connectRepository(second.repo.path));
-  act(() => oldController.applyWorkspace({ ...repo, version: "late-result" }));
+  act(() => oldController.applyWorkspace({ ...repo, version: "late-result" }, 3));
   expect(result.current.workspace?.repo.name).toBe("other");
 });
