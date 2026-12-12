@@ -3,15 +3,42 @@ import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { mkdtemp, realpath, writeFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, realpath, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { installBundle } from '../scripts/install-bundle.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const app = join(root, 'src-tauri/target/release/bundle/macos/Ordiff.app');
+const runtime = join(app, 'Contents/Resources/runtime');
+const verify = path => execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', path]);
+
+test('the bundle contains this build of the UI, server and shared contracts', async () => {
+  for (const folder of ['server', 'shared', 'dist']) {
+    const files = await readdir(join(root, folder), { recursive: true, withFileTypes: true });
+    for (const entry of files) {
+      if (!entry.isFile() || entry.name === '.DS_Store') continue;
+      const path = join(entry.parentPath, entry.name);
+      const packaged = await readFile(join(runtime, relative(root, path)));
+      assert.ok(packaged.equals(await readFile(path)), `Rebuild the desktop app. Stale resource: ${relative(root, path)}`);
+    }
+  }
+});
+
+test('a staged upgrade preserves the signature and the old app in a disposable directory', async t => {
+  const applications = await mkdtemp(join(tmpdir(), 'ordiff-applications-'));
+  t.after(() => rm(applications, { recursive: true, force: true }));
+  const previous = join(applications, 'Ordiff.app');
+  await mkdir(previous);
+  await writeFile(join(previous, 'version'), '0.4.0');
+  const { target, backup } = await installBundle({ source: app, applications, ensureStopped() {}, verify });
+  assert.equal(await readFile(join(backup, 'version'), 'utf8'), '0.4.0');
+  assert.equal(execFileSync(join(target, 'Contents/MacOS/node'), ['--version'], { encoding: 'utf8' }).trim(), 'v24.22.2');
+});
 
 test('signed bundle runs Git and MCP using only its own runtime and resources', { timeout: 30000 }, async t => {
-  const app = fileURLToPath(new URL('../src-tauri/target/release/bundle/macos/Ordiff.app', import.meta.url));
-  execFileSync('/usr/bin/codesign', ['--verify', '--deep', '--strict', app]);
-  const runtime = join(app, 'Contents/Resources/runtime');
+  verify(app);
   const node = join(app, 'Contents/MacOS/node');
   assert.equal(execFileSync(node, ['--version'], { encoding: 'utf8', timeout: 10000 }).trim(), 'v24.22.2');
   const dir = await mkdtemp(join(tmpdir(), 'ordiff-packaged-'));
