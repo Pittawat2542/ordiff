@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+### Preparing for 1.0
+
+- Follow a behavior across code, tests and docs with a visible review path, an expandable explanation and an orange selection indicator in both appearances.
+- Review executable-bit and file-type changes alongside edits. Symlink changes show target text without opening the destination. Missing final newlines identify the affected side and count as changes between passes.
+- Restore the committed pass and its exact diff after an interrupted update. If the next capture exceeds the storage budget, keep reviewing the saved snapshot, clear historical source and retry.
+- Bind MCP publication to the displayed selection, revisions, instructions, pass and snapshot. Review a refreshed preview after conflicts. Recover published instructions after restarting and remove handoffs when access is revoked.
+- Preserve long legacy comments and surface skipped drafts for recovery. Verify the desktop replacement before switching apps, restore the previous bundle after a failed install and retain a copy for rollback.
+- Keep decisions, comments and Undo aligned with the visible section. Preserve defer reasons and prevent shortcuts from changing a review behind a dialog.
+- Restore automatic Git updates, distinguish binary revisions, and keep moved lines visible when hiding whitespace. Historical cleanup protects pending work.
+- Isolate feedback saves by comparison, preserve drafts across retries and ignore stale updates after a reset or checkout switch.
+- Reuse immutable snapshots for review saves and avoid duplicate downloads on the writing client. Existing clients can still request full workspace responses.
+- Load the text utility separately, defer syntax highlighting until opening a diff and bound rendering for dense search results.
+- Navigate line numbers with the arrow keys. Keep defer notes, prompt export and review controls accessible on small screens and alongside the feedback rail.
+
+### Upgrading from 0.4.0
+
+Quit Ordiff and its MCP clients. [Back up the data root and preserve your browser or WebKit profile](docs/desktop.md#upgrade-from-040-and-roll-back). Keep the old app with that backup for rollback. Existing workspace and review schemas remain readable. Older captures may require a new scan to recover information omitted by 0.4.0. Review the new snapshot before advancing.
+
+The five [MCP tools](docs/mcp.md) keep their inputs. Restart adapters and reload open browser tabs after updating. Older UI requests containing only IDs and an inclusion flag can no longer publish. Previously published batches retain their original text.
+
+### Candidate validation and limits
+
+The [local validation record](docs/development.md#performance-budgets) covers 141 core tests, 187 UI tests, clean installation, strict type checks, production builds, npm audits, accessibility scans and the rebuilt Apple Silicon bundle. Vite still reports large lazy PDF and ExcelJS chunks. The local app is ad-hoc signed. Developer ID signing, Apple notarization, hosted CI and the [manual desktop checklist](docs/desktop.md#manual-validation) remain release gates.
+
 ## 0.4.0 — 2026-11-21
 
 - Switch between repositories and worktrees from the toolbar dropdown or with ⌘/Ctrl+Shift+K. Each checkout resumes its review position and drafts. Press **?** for the in-app shortcut sheet.
