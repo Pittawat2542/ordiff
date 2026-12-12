@@ -1,0 +1,341 @@
+@layer components {
+  .onboarding-mode {
+    background: var(--surface);
+  }
+  .onboarding-mode #review-content {
+    display: grid;
+    align-items: center;
+    padding: clamp(28px, 6vh, 80px) clamp(20px, 6vw, 100px);
+  }
+  .onboarding {
+    inline-size: min(1040px, 100%);
+    margin-inline: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.05fr);
+    align-items: center;
+    gap: clamp(48px, 7vw, 104px);
+  }
+  .welcome-start {
+    min-inline-size: 0;
+  }
+  .onboarding h1 {
+    font-weight: 600;
+    font-size: clamp(36px, 3.6vw, 48px);
+    letter-spacing: -0.052em;
+    line-height: 1.12;
+  }
+  .welcome-description {
+    font-size: 16px;
+    line-height: 1.55;
+    color: var(--secondary);
+    margin-block-start: 14px;
+    text-wrap: pretty;
+  }
+  .welcome-start .repository-chooser {
+    margin-block-start: 28px;
+  }
+  .welcome-start .browse-folders {
+    min-block-size: 46px;
+    font-size: 15px;
+    box-shadow: 0 2px 4px color-mix(in srgb, var(--accent) 20%, transparent);
+  }
+  .welcome-start .connect-form {
+    margin-block-start: 20px;
+  }
+  .welcome-start .connect-form > label,
+  .welcome-start .recent-repositories h3 {
+    font-size: 13px;
+    font-weight: 500;
+    color: var(--secondary);
+    margin-block-end: 8px;
+  }
+  .welcome-start .repo-input-wrap {
+    min-block-size: 42px;
+    border-radius: var(--radius-control);
+  }
+  .welcome-start .chooser-footer p {
+    color: var(--muted);
+    font-size: 12px;
+  }
+  .welcome-start .repository-path-open {
+    font-size: 13px;
+  }
+  .welcome-secondary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    padding-block-start: 14px;
+    margin-block-start: 24px;
+    border-block-start: 1px solid var(--border);
+    font-size: 13px;
+    color: var(--muted);
+  }
+  .welcome-secondary .text-diff-link {
+    padding-inline: 0;
+    color: var(--accent-text);
+    font-size: 13px;
+    font-weight: 500;
+  }
+  .welcome-secondary .text-diff-link .icon:first-child {
+    display: none;
+  }
+  .welcome-secondary .text-diff-link:hover {
+    background: transparent;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .sample-preview {
+    display: block;
+    min-inline-size: 0;
+    padding: 0;
+    border-radius: 20px;
+    text-align: start;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-control);
+    container-type: inline-size;
+    overflow: hidden;
+  }
+  .sample-art {
+    display: grid;
+    place-items: center;
+    position: relative;
+    isolation: isolate;
+    padding-block: 11cqi;
+    background-color: var(--accent-soft);
+    background-image: radial-gradient(
+      color-mix(in srgb, var(--accent) 18%, transparent) 0.8px,
+      transparent 1px
+    );
+    background-size: 16px 16px;
+  }
+  .sample-traces {
+    position: absolute;
+    width: 100%;
+    stroke: color-mix(in srgb, var(--accent) 35%, transparent);
+    stroke-width: 1.6;
+    z-index: -2;
+  }
+  .sample-traces circle {
+    fill: var(--surface);
+    stroke: var(--accent);
+  }
+  .sample-sheet {
+    display: block;
+    position: relative;
+    inline-size: 82%;
+    background: var(--surface);
+    border-radius: 12px;
+    border: 1px solid var(--border);
+    box-shadow:
+      0 13px 28px -10px rgb(65 34 12 / 0.18),
+      0 2px 4px rgb(65 34 12 / 0.04);
+  }
+  .sample-sheet::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    transform: rotate(-6deg);
+    border: 1px solid color-mix(in srgb, var(--accent) 20%, var(--surface));
+    border-radius: inherit;
+    background: color-mix(in srgb, var(--accent) 5%, var(--surface));
+    box-shadow: 0 8px 20px rgb(65 34 12 / 0.08);
+    z-index: -1;
+  }
+  .sample-filename,
+  .sample-path,
+  .sample-path > span,
+  .sample-invite,
+  .sample-invite > span {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+  .sample-filename {
+    padding: 2.6cqi 3.5cqi;
+    border-block-end: 1px solid var(--hairline);
+    font: 500 2.5cqi var(--font-code);
+    color: var(--strong);
+  }
+  .sample-filename .icon {
+    color: var(--accent-text);
+    inline-size: 3.3cqi;
+  }
+  .sample-filename b {
+    font-weight: 500;
+    color: var(--remove-text);
+  }
+  .sample-filename b:first-of-type {
+    margin-inline-start: auto;
+    color: var(--add-text);
+  }
+  .sample-source {
+    display: block;
+    font: 2.36cqi/1.85 var(--font-code);
+    color: var(--code);
+    padding-block: 2.25cqi;
+  }
+  .sample-source > span {
+    display: grid;
+    grid-template-columns: 5.5cqi 5cqi minmax(0, 1fr);
+  }
+  .sample-source > span > span {
+    text-align: end;
+    color: var(--muted);
+    user-select: none;
+  }
+  .sample-source > span > span:nth-child(2) {
+    text-align: center;
+    color: inherit;
+  }
+  .sample-source code {
+    font: inherit;
+    white-space: pre;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    padding-inline-end: 1cqi;
+  }
+  .sample-source .add {
+    color: var(--add-text);
+    background: var(--add);
+  }
+  .sample-source .remove {
+    color: var(--remove-text);
+    background: var(--remove);
+  }
+  .sample-path {
+    justify-content: space-between;
+    color: var(--secondary);
+    font-size: 2.4cqi;
+    border-block-start: 1px solid var(--hairline);
+    padding: 2.5cqi 3.5cqi;
+    gap: 1.4cqi;
+  }
+  .sample-path > span {
+    gap: 1cqi;
+  }
+  .sample-path > span:first-child {
+    color: var(--accent-text);
+    font-weight: 600;
+  }
+  .sample-path > span:not(:last-child) {
+    flex: 1;
+  }
+  .sample-path > span:not(:last-child)::after {
+    content: "";
+    flex: 1;
+    margin-inline-start: 0.4cqi;
+    border-top: 1px dashed var(--border);
+  }
+  .sample-path .icon {
+    width: 3cqi;
+    height: 3cqi;
+  }
+  .sample-invite {
+    padding: 18px 22px;
+    justify-content: space-between;
+    gap: 6px 18px;
+    flex-wrap: wrap;
+    border-block-start: 1px solid var(--border);
+    font-size: 14px;
+    font-weight: 500;
+    color: var(--accent-text);
+  }
+  .sample-invite small {
+    color: var(--muted);
+    font-weight: 400;
+    font-size: 12px;
+  }
+  .sample-invite .icon {
+    width: 16px;
+  }
+  .sample-preview:hover {
+    border-color: var(--accent);
+  }
+  @media (prefers-reduced-motion: no-preference) and (hover: hover) {
+    .sample-sheet,
+    .sample-invite .icon {
+      transition: transform 180ms var(--ease-settle);
+    }
+    .sample-preview:hover .sample-sheet {
+      transform: translateY(-3px);
+    }
+    .sample-preview:hover .sample-invite .icon {
+      transform: translateX(3px);
+    }
+  }
+  @media (max-width: 900px) {
+    .onboarding-mode #review-content {
+      padding-block: 32px;
+    }
+    .onboarding {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 28px;
+      max-inline-size: 480px;
+    }
+    .onboarding h1 {
+      font-size: clamp(30px, 8vw, 39px);
+    }
+    .welcome-description {
+      font-size: 15px;
+      margin-block-start: 10px;
+    }
+    .welcome-start .repository-chooser {
+      margin-block-start: 20px;
+    }
+    .welcome-secondary {
+      margin-block-start: 14px;
+      padding-block-start: 8px;
+    }
+    .sample-preview {
+      border-radius: 14px;
+    }
+    .sample-invite {
+      padding: 14px 16px;
+    }
+    .sample-art {
+      padding-block: 6cqi;
+    }
+    .sample-sheet {
+      inline-size: 86%;
+    }
+    .sample-source {
+      font-size: max(10px, 2.75cqi);
+    }
+    .sample-source > .context:first-child,
+    .sample-source > .context:last-child {
+      display: none;
+    }
+    .sample-sheet::before {
+      transform: rotate(-3deg);
+    }
+  }
+  @container (max-width: 380px) {
+    .sample-sheet {
+      inline-size: 92%;
+    }
+    .sample-source code {
+      white-space: nowrap;
+    }
+    .sample-filename,
+    .sample-path {
+      font-size: 11px;
+    }
+    .sample-path .icon {
+      width: 12px;
+      height: 12px;
+    }
+    .sample-path > span {
+      gap: 3px;
+    }
+    .sample-invite small {
+      display: none;
+    }
+    .sample-invite > span {
+      width: 100%;
+      justify-content: space-between;
+    }
+  }
+}

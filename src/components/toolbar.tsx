@@ -133,7 +133,15 @@ export function Toolbar({
   }, [overflowOpen, setOverflowOpen]);
 
   const utilities = [
-    ...(!workspace && review.mcpConfig ? [{label: "Connect agent", icon: "sparkle", action: () => openDialog("mcp")}] : []),
+    ...(!workspace && review.mcpConfig
+      ? [
+          {
+            label: "Connect agent",
+            icon: "sparkle",
+            action: () => openDialog("mcp"),
+          },
+        ]
+      : []),
     ...(workspace
       ? [
           {
@@ -180,7 +188,9 @@ export function Toolbar({
       }}
     >
       <Icon name={item.icon} />
-      {compact && <span>{item.label}</span>}
+      {(compact || (!workspace && item.icon === "sparkle")) && (
+        <span>{item.label}</span>
+      )}
     </Button>
   ));
 
@@ -213,12 +223,14 @@ export function Toolbar({
             onManage={() => openDialog("repository")}
           />
         )}
-        <span className="toolbar-slash">/</span>
-        <span className="toolbar-context">
-          {review.mode === "demo"
-            ? "Sample review"
-            : workspace?.repo.branch || "A clearer way to review"}
-        </span>
+        {workspace && (
+          <span className="toolbar-context">
+            <Icon name={review.mode === "demo" ? "book" : "branch"} />
+            <span>
+              {review.mode === "demo" ? "Sample review" : workspace.repo.branch}
+            </span>
+          </span>
+        )}
       </div>
       <div className="toolbar-actions">
         {workspace && (
@@ -226,19 +238,25 @@ export function Toolbar({
             <Button
               variant="secondary"
               className="feedback-toggle"
-              aria-label={`Feedback: ${review.feedback.count} ${review.feedback.count === 1 ? "comment" : "comments"}`}
+              aria-label={`Feedback ${review.feedback.count} ${review.feedback.count === 1 ? "comment" : "comments"}`}
               aria-expanded={feedbackOpen}
               aria-controls={wide ? "feedback-rail" : "feedback-dialog"}
               onClick={toggleFeedback}
             >
-              <Icon name="note" />
-              <span>Feedback</span>
+              <Icon name="comment" />
+              <span>Feedback</span>{" "}
               <span className="feedback-count">{review.feedback.count}</span>
             </Button>
-            <Button className="build-prompt-button" onClick={buildPrompt}>
-              Build prompt
-              <Icon name="arrow" />
-            </Button>
+            {!(wide && feedbackOpen) && (
+              <Button
+                variant="secondary"
+                className="build-prompt-button"
+                onClick={buildPrompt}
+              >
+                Build prompt
+                <Icon name="arrow" />
+              </Button>
+            )}
           </div>
         )}
         {compact ? (

@@ -130,7 +130,7 @@ test("comments autosave, remain separate from review progress, and export in sel
   });
   fireEvent.click(screen.getByRole("button", { name: "Close feedback" }));
   expect(
-    screen.getByRole("button", { name: /Review summary: 0 of 10/ }),
+    screen.getByRole("button", { name: /Review progress 0 \/ 10/ }),
   ).toBeInTheDocument();
   fireEvent.click(screen.getByRole("button", { name: "Next step" }));
   fireEvent.click(screen.getByRole("button", { name: "Add section comment" }));
@@ -620,9 +620,9 @@ test("refresh keeps feedback, resets review progress, and requires explicit reas
   fireEvent.click(screen.getByRole("button", { name: "Refresh diff" }));
   await screen.findByRole("region", { name: "run.ts code diff" });
   expect(
-    screen.getByRole("button", { name: /Review summary: 0 of 2/ }),
+    screen.getByRole("button", { name: /Review progress 0 \/ 2/ }),
   ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Feedback: 1 comment" }));
+  fireEvent.click(screen.getByRole("button", { name: "Feedback 1 comment" }));
   const panel = screen.getByRole("dialog", { name: "Review feedback" });
   expect(within(panel).getByText("Reference needs rechecking")).toBeVisible();
   expect(
@@ -748,7 +748,7 @@ test("resetting review progress preserves feedback for the next prompt", async (
     screen.getByRole("button", { name: "Start this review again" }),
   );
   expect(
-    screen.getByRole("button", { name: /Review summary: 0 of 1/ }),
+    screen.getByRole("button", { name: /Review progress 0 \/ 1/ }),
   ).toBeInTheDocument();
   const dialog = builder();
   expect(

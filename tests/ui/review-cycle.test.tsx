@@ -17,6 +17,7 @@ async function sample() {
   fireEvent.click(
     await screen.findByRole("button", { name: /Try the sample review/ }),
   );
+  await screen.findByRole("region", { name: /code diff$/ });
 }
 test("deferred sections remain unreviewed and can be recovered from their queue", async () => {
   await sample();
@@ -26,7 +27,7 @@ test("deferred sections remain unreviewed and can be recovered from their queue"
     screen.getByRole("button", { name: /Mark reviewed & next/ }),
   ).toBeInTheDocument();
   expect(
-    screen.getByRole("button", { name: /Review summary: 0 of 10/ }),
+    screen.getByRole("button", { name: /Review progress 0 \/ 10/ }),
   ).toBeInTheDocument();
 });
 test("resolving feedback excludes it from the default prompt and editing reopens it", async () => {
@@ -95,4 +96,19 @@ test("sample review demonstrates previous passes, deferred work and addressed li
     within(dialog).getByText("Addressed · Awaiting your verification"),
   ).toBeInTheDocument();
   expect(within(dialog).getByText("Pending plan proposal")).toBeInTheDocument();
+});
+
+test("viewing referenced code selects the range only once", async () => {
+  await sample();
+  fireEvent.click(
+    screen.getAllByRole("button", { name: /Select after line/ })[0],
+  );
+  const selection = () =>
+    screen.queryByRole("button", { name: "Comment on selected lines" });
+  fireEvent.click(selection()!);
+  fireEvent.click(screen.getByRole("button", { name: "View referenced code" }));
+  expect(selection()).toBeInTheDocument();
+  fireEvent.keyDown(document.body, { key: "j" });
+  fireEvent.keyDown(document.body, { key: "k" });
+  expect(selection()).toBeNull();
 });

@@ -1,13 +1,15 @@
 import { reviewScope } from "../lib/review-scope";
+import { sectionLocation } from "../lib/diff";
+import { Icon } from "../icons";
 import { SampleCycle } from "./sample-cycle";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReviewController } from "../hooks/use-review";
 import type { ComparisonSpec, ReviewGroup, Workspace } from "../types";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 import { Textarea } from "./ui/textarea";
 import { NativeDialog } from "./dialogs";
-import { DiffView } from "../diff-view";
+import { DiffView } from "./lazy-diff-view";
 import { cycleRequest } from "../lib/cycle-client";
 export function CycleToolbar({ review }: { review: ReviewController }) {
   const w = review.workspace;
@@ -30,6 +32,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
       { name: string; oid: string; subject: string }[]
     >([]),
     [commits, setCommits] = useState<{ oid: string; subject: string }[]>([]);
+  const newBehavior = useRef<string | null>(null);
   const [groups, setGroups] = useState<ReviewGroup[]>([]),
     [expectedPlan, setExpectedPlan] = useState(0),
     [historical, setHistorical] = useState<Workspace | null>(null),
@@ -39,6 +42,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
   useEffect(() => {
     setDialog(null);
     setHistorical(null);
+    setError("");
   }, [w?.comparisonId]);
   useEffect(() => {
     if (dialog !== "comparison" || !w?.repositoryId) return;
@@ -97,7 +101,11 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
     const response = await fetch(path, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({repositoryId: w?.repositoryId, comparisonId: w?.comparisonId, ...(body as object)}),
+      body: JSON.stringify({
+        repositoryId: w?.repositoryId,
+        comparisonId: w?.comparisonId,
+        ...(body as object),
+      }),
     });
     const data = await response.json();
     if (!response.ok) throw new Error(data.error || "Request failed.");
@@ -105,6 +113,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
   }
   function open(which: typeof dialog) {
     setError("");
+    setDeleteName("");
     setDialog(which);
     if (which === "groups") {
       setGroups(structuredClone(w!.groups));
@@ -129,48 +138,94 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
     cycle?.proposals.find((p) => p.id === proposalId) || cycle?.proposals[0];
   return (
     <>
-      <div className="cycle-toolbar" aria-label="Comparison and review history">
+      {w.repo.source === "demo" && (
         <Button
-          variant="link"
-          disabled={!cycle}
-          onClick={() => open("comparison")}
+          variant="unstyled"
+          className="sample-cycle-link"
+          onClick={() => open("sample")}
         >
-          {label}
+          <Icon name="history" /> Explore a review cycle <Icon name="arrow" />
         </Button>
-        {w.repo.source === "demo" && (
-          <Button variant="link" onClick={() => open("sample")}>
-            Explore a review cycle
+      )}
+      {cycle && (
+        <div
+          className="cycle-toolbar"
+          role="group"
+          aria-label="Comparison and review history"
+        >
+          <Button
+            variant="unstyled"
+            className="comparison-picker"
+            title={label}
+            onClick={() => open("comparison")}
+          >
+            <span>{label}</span>
+            <Icon name="down" />
           </Button>
-        )}
-        {cycle && (
-          <>
-            <Button variant="link" onClick={() => open("history")}>
-              Pass {cycle.history.length} · History
-            </Button>
-            <Button variant="link" onClick={() => open("groups")}>
-              Organize behaviors
-            </Button>
-            <Button variant="link" onClick={() => open("storage")}>
-              Review storage
-            </Button>
-          </>
-        )}
-      </div>
+          <Button
+            variant="unstyled"
+            aria-label={`Pass ${cycle.history.length} · History`}
+            title="Review history"
+            onClick={() => open("history")}
+          >
+            <Icon name="history" /> Pass {cycle.history.length}
+            <span>· History</span>
+          </Button>
+          <Button
+            variant="unstyled"
+            className="organize-behaviors"
+            aria-label="Organize behaviors"
+            title="Organize behaviors"
+            onClick={() => open("groups")}
+          >
+            <Icon name="branch" />
+            <span>Organize behaviors</span>
+          </Button>
+          <Button
+            variant="unstyled"
+            aria-label="Review storage"
+            title="Review storage"
+            onClick={() => open("storage")}
+          >
+            <Icon name="storage" />
+            <span>Review storage</span>
+          </Button>
+        </div>
+      )}
+      {cycle?.storage.warning && (
+        <div className="cycle-notice" role="alert">
+          <span>Showing your saved review. {cycle.storage.warning}</span>
+          <Button variant="secondary" onClick={() => open("storage")}>
+            Manage storage
+          </Button>
+        </div>
+      )}
       {cycle && cycle.latestSnapshotId !== w.version && (
         <div className="cycle-notice" role="status">
           <span>Changes available. Your current review is preserved.</span>
           <Button
             variant="secondary"
             disabled={busy}
-            onClick={() => void perform(async () => {
-              const data = await post(`/api/comparisons/${w.comparisonId}/activate`, {
-                snapshotId: cycle.latestSnapshotId, expectedPassId: cycle.pass.id,
-              });
-              review.applyWorkspace(data.workspace, data.revision);
-            })}
+            onClick={() =>
+              void perform(async () => {
+                const data = await post(
+                  `/api/comparisons/${w.comparisonId}/activate`,
+                  {
+                    snapshotId: cycle.latestSnapshotId,
+                    expectedPassId: cycle.pass.id,
+                  },
+                );
+                review.applyWorkspace(data.workspace, data.revision);
+              })
+            }
           >
             Review update
           </Button>
+          {!dialog && error && (
+            <span role="alert" className="feedback-warning">
+              {error}
+            </span>
+          )}
         </div>
       )}
       {!!cycle?.proposals.length && (
@@ -192,13 +247,16 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
       )}
       <NativeDialog
         open={dialog !== null}
-        onClose={() => setDialog(null)}
+        onClose={() => open(null)}
         titleId="cycle-dialog-title"
-        className="sheet-dialog cycle-dialog"
+        className={`sheet-dialog cycle-dialog cycle-${dialog}`}
       >
         <header>
           <div>
-            <p className="eyebrow">YOUR LOCAL REVIEW WORKSPACE</p>
+            <p className="cycle-repo">
+              <Icon name="repo" />
+              {w.repo.name}
+            </p>
             <h2 id="cycle-dialog-title">
               {dialog === "sample"
                 ? "Example review cycle"
@@ -213,8 +271,13 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                         : "Review storage"}
             </h2>
           </div>
-          <Button variant="secondary" onClick={() => setDialog(null)}>
-            Close
+          <Button
+            variant="ghost"
+            onClick={() => open(null)}
+            aria-label="Close"
+            title="Close"
+          >
+            <Icon name="close" />
           </Button>
         </header>
         {dialog === "sample" && <SampleCycle />}
@@ -289,8 +352,12 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
               </>
             )}
             <p className="field-hint">
-              Uses local refs and already-fetched remote branches. Ordiff never
-              fetches or edits Git files.
+              {kind === "working-tree"
+                ? "Review staged, unstaged and untracked changes."
+                : kind === "branch"
+                  ? "Choose local branches or remote branches already on this machine."
+                  : "Choose two commits from local history."}{" "}
+              Ordiff leaves Git files untouched.
             </p>
             <Button type="submit" disabled={busy}>
               {busy ? "Capturing…" : "Open comparison"}
@@ -300,8 +367,8 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
         {dialog === "history" && cycle && (
           <>
             <p>
-              Each pass requires fresh review decisions. Previous decisions
-              remain in history.
+              Open a pass to see its snapshot. Starting a new pass keeps earlier
+              decisions in history.
             </p>
             <div className="history-list">
               {cycle.history
@@ -324,9 +391,20 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                       })
                     }
                   >
-                    Pass {cycle.history.length - index} ·{" "}
-                    {new Date(p.createdAt).toLocaleString()} · {p.reviewed}{" "}
-                    reviewed{!p.available ? " · Source cleared" : ""}
+                    <span>
+                      <strong>Pass {cycle.history.length - index}</strong>
+                      <time dateTime={p.createdAt}>
+                        {new Date(p.createdAt).toLocaleString(undefined, {
+                          dateStyle: "medium",
+                          timeStyle: "short",
+                        })}
+                      </time>
+                    </span>
+                    <span>
+                      {p.reviewed} reviewed
+                      {!p.available ? " · Source cleared" : ""}
+                    </span>
+                    <Icon name="chevron" />
                   </Button>
                 ))}
             </div>
@@ -343,7 +421,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                 >
                   {historical.sections.map((s, i) => (
                     <option value={i} key={s.id}>
-                      {s.path} · {s.symbol}
+                      {s.path} · {sectionLocation(s).label}
                     </option>
                   ))}
                 </select>
@@ -373,8 +451,9 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
         {dialog === "groups" && (
           <>
             <p>
-              Arrange sections in a useful reading order. A section may appear
-              in several behaviors; progress counts it once.
+              {groups.length
+                ? "Arrange sections in reading order. A section can appear in several behaviors and counts once toward progress."
+                : "Group related changes into a behavior, then choose the order to review them."}
             </p>
             {!!cycle?.pass.planHistory.length && (
               <label>
@@ -417,6 +496,14 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                 <label>
                   Behavior title
                   <Input
+                    ref={(input) => {
+                      if (input && newBehavior.current === g.id) {
+                        newBehavior.current = null;
+                        input.focus();
+                        input.select();
+                      }
+                    }}
+                    placeholder="What changed?"
                     value={g.title}
                     maxLength={160}
                     onChange={(e) => update(index, { title: e.target.value })}
@@ -462,7 +549,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                     return (
                       <li key={id}>
                         <strong>{section?.path}</strong>
-                        <span>{section?.symbol}</span>
+                        <span>{section && sectionLocation(section).label}</span>
                         <div className="cycle-actions">
                           <Button
                             variant="link"
@@ -525,6 +612,11 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                     );
                   })}
                 </ol>
+                {!g.sections.length && (
+                  <p className="field-hint">
+                    Choose the first section to review.
+                  </p>
+                )}
                 <label>
                   Add section
                   <select
@@ -541,7 +633,7 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
                       .filter((s) => !g.sections.includes(s.id))
                       .map((s) => (
                         <option value={s.id} key={s.id}>
-                          {s.path} · {s.symbol}
+                          {s.path} · {sectionLocation(s).label}
                         </option>
                       ))}
                   </select>
@@ -551,23 +643,29 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
             <div className="cycle-actions">
               <Button
                 variant="secondary"
-                onClick={() =>
+                onClick={() => {
+                  const id = crypto.randomUUID();
+                  newBehavior.current = id;
                   setGroups([
                     ...groups,
                     {
-                      id: crypto.randomUUID(),
+                      id,
                       title: "New behavior",
                       description: "",
                       sections: [],
                       explanations: {},
                     },
-                  ])
-                }
+                  ]);
+                }}
               >
-                Add behavior
+                <Icon name="plus" /> Add behavior
               </Button>
               <Button
-                disabled={busy || groups.some((g) => !g.title.trim())}
+                disabled={
+                  busy ||
+                  (!groups.length && !w.groups.length) ||
+                  groups.some((g) => !g.title.trim())
+                }
                 onClick={() =>
                   void perform(async () => {
                     await review.cycleAction("plan.save", {
@@ -669,22 +767,44 @@ export function CycleToolbar({ review }: { review: ReviewController }) {
         {dialog === "storage" && cycle && (
           <>
             <p>
-              {cycle.storage.snapshots} retained snapshots ·{" "}
+              {cycle.storage.snapshots} retained{" "}
+              {cycle.storage.snapshots === 1 ? "snapshot" : "snapshots"} ·{" "}
               {(cycle.storage.bytes / 1048576).toFixed(1)} MiB
             </p>
             <p>
               Historical source is stored locally. Clearing source keeps
               comments, batches, and review records.
             </p>
-            <Button
-              variant="secondary"
-              disabled={busy}
-              onClick={() =>
-                void perform(() => review.cycleAction("storage.clear"))
-              }
-            >
-              Clear historical source
-            </Button>
+            {cycle.storage.warning && (
+              <p>
+                {cycle.storage.warning} Retrying keeps this review open.
+              </p>
+            )}
+            <div className="cycle-actions">
+              <Button
+                variant="secondary"
+                disabled={busy}
+                onClick={() =>
+                  void perform(() => review.cycleAction("storage.clear"))
+                }
+              >
+                Clear historical source
+              </Button>
+              {cycle.storage.warning && (
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() =>
+                    void perform(async () => {
+                      await review.retryScan();
+                      open(null);
+                    })
+                  }
+                >
+                  Retry scan
+                </Button>
+              )}
+            </div>
             <details>
               <summary>Delete repository review data</summary>
               <p>

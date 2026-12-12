@@ -116,7 +116,7 @@ test("welcome searches recent names and paths and opens a repository in one clic
     await screen.findByRole("button", { name: "Switch repository: other" }),
   ).toBeVisible();
   expect(
-    screen.getByRole("region", { name: "one.ts code diff" }),
+    await screen.findByRole("region", { name: "one.ts code diff" }),
   ).toBeVisible();
 });
 
@@ -194,11 +194,11 @@ test("switcher removal and a failed recent open preserve current review progress
     within(dialog).getByRole("button", { name: "Close repository settings" }),
   );
   expect(
-    screen.getByRole("region", { name: "two.ts code diff" }),
+    await screen.findByRole("region", { name: "two.ts code diff" }),
   ).toBeVisible();
   expect(
     screen.getByRole("button", {
-      name: "Review summary: 1 of 2 sections reviewed",
+      name: "Review progress 1 / 2 sections reviewed",
     }),
   ).toBeVisible();
 });
@@ -569,7 +569,7 @@ test("keyboard switcher prioritizes incoming plans and supports filtering by bra
   fireEvent.change(search, { target: { value: "login" } });
   expect(screen.getByText("Plan ready")).toBeVisible();
   fireEvent.keyDown(search, { key: "ArrowDown" });
-  expect(screen.getByRole("button", { name: /Open other/ })).toHaveFocus();
+  expect(screen.getByRole("button", { name: /Open other feature\/login.*Plan ready/ })).toHaveFocus();
 });
 
 test("background delivery preserves the open hunk, scroll offset and comment through a round trip", async () => {
@@ -642,7 +642,7 @@ test("background delivery preserves the open hunk, scroll offset and comment thr
     screen.getByRole("region", { name: "two.ts code diff" }),
   ).toBeVisible();
   expect(scroller.scrollTop).toBe(64);
-  fireEvent.click(screen.getByRole("button", { name: /Feedback: 1 comment/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Feedback 1 comment/ }));
   expect(screen.getByRole("textbox", { name: "Comment text" })).toHaveValue(
     "Check this hunk again",
   );

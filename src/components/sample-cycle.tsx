@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { sections, groups } from "../sample-data";
-import { DiffView } from "../diff-view";
+import { DiffView } from "./lazy-diff-view";
 import { Button } from "./ui/button";
 
 /** Isolated illustrative history: never publishes to the real repository backend. */
@@ -21,10 +21,18 @@ export function SampleCycle() {
         your repositories and does not publish feedback.
       </p>
       <div className="cycle-actions">
-        <Button variant="secondary" onClick={() => setPass("previous")}>
+        <Button
+          variant="secondary"
+          aria-pressed={pass === "previous"}
+          onClick={() => setPass("previous")}
+        >
           Pass 1 · Previous snapshot
         </Button>
-        <Button variant="secondary" onClick={() => setPass("current")}>
+        <Button
+          variant="secondary"
+          aria-pressed={pass === "current"}
+          onClick={() => setPass("current")}
+        >
           Pass 2 · Current snapshot
         </Button>
       </div>

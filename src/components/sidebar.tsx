@@ -1,8 +1,10 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { sectionLocation } from "../lib/diff";
+import { useEffect, useMemo, useRef, type RefObject } from "react";
 import { Icon } from "../icons";
 import type { ReviewController } from "../hooks/use-review";
 import type { ReviewAction, ReviewFilter, ReviewSection } from "../types";
 import { Button } from "./ui/button";
+import { CycleToolbar } from "./cycle-toolbar";
 import { Brand } from "./brand";
 import { Input } from "./ui/input";
 
@@ -29,10 +31,33 @@ export function Sidebar({
   const visible = model.getVisibleSections(state);
   const searching = !!state.query.trim();
   const guided = state.view === "behavior" && !searching;
+  const hasGroups = model.groups.length > 0;
+  const filterCount = [
+    state.pathFilter,
+    state.changeFilter,
+    state.feedbackOnly,
+  ].filter(Boolean).length;
+  const reviewed = new Set(state.reviewed);
+  const deferred = new Set(state.deferred);
   const ungrouped = model.sections.filter((section) => !section.group);
   const remaining = ungrouped.filter(
-    (section) => !state.reviewed.includes(section.id),
+    (section) => !reviewed.has(section.id),
   ).length;
+  const files = useMemo(
+    () => [...new Set(model.sections.map((s) => s.path))],
+    [model.sections],
+  );
+  const comments = useMemo(() => {
+    const byFile = new Map<string, number>();
+    const bySection = new Map<string, number>();
+    for (const c of review.feedback.state.comments) {
+      if (!c.text.trim()) continue;
+      const counts = c.section ? bySection : byFile;
+      const key = c.section?.id || c.path;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    return { byFile, bySection };
+  }, [review.feedback.state.comments]);
   useEffect(() => {
     if (!navigationVisible) return;
     const frame = requestAnimationFrame(() => {
@@ -55,14 +80,11 @@ export function Sidebar({
         key={section.id}
         section={section}
         selected={section.id === state.activeId}
-        reviewed={state.reviewed.includes(section.id)}
+        reviewed={reviewed.has(section.id)}
+        deferred={deferred.has(section.id)}
         commentCount={
-          review.feedback.state.comments.filter(
-            (comment) =>
-              comment.text.trim() &&
-              comment.path === section.path &&
-              (!comment.section || comment.section.id === section.id),
-          ).length
+          (comments.byFile.get(section.path) || 0) +
+          (comments.bySection.get(section.id) || 0)
         }
         onSelect={() => navigate({ type: "section", id: section.id })}
       />
@@ -72,7 +94,6 @@ export function Sidebar({
     <aside className="sidebar" aria-label="Review navigation">
       <div className="brand-row">
         <Brand wordmark />
-        <span className="brand-caption">REVIEW WORKSPACE</span>
         <Button
           variant="ghost"
           className="mobile-only"
@@ -86,7 +107,8 @@ export function Sidebar({
         <Icon name="search" />
         <Input
           ref={searchRef}
-
+          name="changes"
+          spellCheck={false}
           type="search"
           aria-label="Search all changes"
           placeholder="Find a change…"
@@ -109,19 +131,23 @@ export function Sidebar({
         )}
       </div>
       <nav className="scope-navigation" aria-label="Review scope">
-        <Button
-          variant="unstyled"
-          className={`plain-nav ${guided ? "selected" : ""}`}
-          disabled={!model.groups.length}
-          aria-current={guided ? "page" : undefined}
-          onClick={() =>
-            navigate({ type: "group", id: state.groupId || model.groups[0].id })
-          }
-        >
-          <Icon name="branch" />
-          <span>Behaviors</span>
-          <span className="nav-count">{model.groups.length}</span>
-        </Button>
+        {hasGroups && (
+          <Button
+            variant="unstyled"
+            className={`plain-nav ${guided ? "selected" : ""}`}
+            aria-current={guided ? "page" : undefined}
+            onClick={() =>
+              navigate({
+                type: "group",
+                id: state.groupId || model.groups[0].id,
+              })
+            }
+          >
+            <Icon name="branch" />
+            <span>Behaviors</span>
+            <span className="nav-count">{model.groups.length}</span>
+          </Button>
+        )}
         <Button
           variant="unstyled"
           className={`plain-nav ${state.view === "all" && !searching ? "selected" : ""}`}
@@ -132,26 +158,29 @@ export function Sidebar({
           <span>All changes</span>
           <span className="nav-count">{model.sections.length}</span>
         </Button>
-        <Button
-          variant="unstyled"
-          className={`plain-nav ${state.view === "ungrouped" && !searching ? "selected" : ""}`}
-          aria-current={
-            state.view === "ungrouped" && !searching ? "page" : undefined
-          }
-          onClick={() => navigate({ type: "view", view: "ungrouped" })}
-        >
-          <Icon name="ungrouped" />
-          <span>Ungrouped changes</span>
-          <span className="nav-count" title={`${remaining} need review`}>
-            {ungrouped.length}
-          </span>
-        </Button>
+        {hasGroups && ungrouped.length > 0 && (
+          <Button
+            variant="unstyled"
+            className={`plain-nav ${state.view === "ungrouped" && !searching ? "selected" : ""}`}
+            aria-current={
+              state.view === "ungrouped" && !searching ? "page" : undefined
+            }
+            onClick={() => navigate({ type: "view", view: "ungrouped" })}
+          >
+            <Icon name="ungrouped" />
+            <span>Ungrouped changes</span>
+            <span className="nav-count" title={`${remaining} need review`}>
+              {ungrouped.length}
+            </span>
+          </Button>
+        )}
         <Button
           variant="unstyled"
           className={`plain-nav ${state.view === "deferred" ? "selected" : ""}`}
+          aria-current={state.view === "deferred" ? "page" : undefined}
           onClick={() => navigate({ type: "view", view: "deferred" })}
         >
-          <Icon name="status" />
+          <Icon name="clock" />
           <span>Needs another look</span>
           <span className="nav-count">{state.deferred?.length || 0}</span>
         </Button>
@@ -160,6 +189,7 @@ export function Sidebar({
           <Button
             variant="unstyled"
             className={`plain-nav ${state.view === "since" ? "selected" : ""}`}
+            aria-current={state.view === "since" ? "page" : undefined}
             onClick={() => navigate({ type: "view", view: "since" })}
           >
             <Icon name="retry" />
@@ -168,7 +198,14 @@ export function Sidebar({
         ) : null}
       </nav>
       <details className="cycle-filters">
-        <summary>Filter changes</summary>
+        <summary>
+          <Icon name="sliders" />
+          <span>Filter changes</span>
+          {filterCount > 0 && (
+            <span className="filter-count">{filterCount}</span>
+          )}
+          <Icon name="down" />
+        </summary>
         <label>
           File
           <select
@@ -178,40 +215,47 @@ export function Sidebar({
             }
           >
             <option value="">All files</option>
-            {[...new Set(model.sections.map((s) => s.path))].map((path) => (
+            {files.map((path) => (
               <option key={path}>{path}</option>
             ))}
           </select>
         </label>
-        <label>
-          Changed since previous pass
-          <select
-            value={state.changeFilter || ""}
-            onChange={(e) =>
-              review.dispatch({ type: "facets", changeFilter: e.target.value })
-            }
-          >
-            <option value="">All changes</option>
-            <option value="added">Added</option>
-            <option value="modified">Modified</option>
-            <option value="unchanged">Unchanged</option>
-          </select>
-        </label>
-        <label>
-          <input
-            type="checkbox"
-            checked={!!state.feedbackOnly}
-            onChange={(e) =>
-              review.dispatch({
-                type: "facets",
-                feedbackOnly: e.target.checked,
-              })
-            }
-          />{" "}
-          Has unresolved feedback
-        </label>
+        {workspace?.cycle && workspace.cycle.history.length > 1 && (
+          <label>
+            Changed since previous pass
+            <select
+              value={state.changeFilter || ""}
+              onChange={(e) =>
+                review.dispatch({
+                  type: "facets",
+                  changeFilter: e.target.value,
+                })
+              }
+            >
+              <option value="">All changes</option>
+              <option value="added">Added</option>
+              <option value="modified">Modified</option>
+              <option value="unchanged">Unchanged</option>
+            </select>
+          </label>
+        )}
+        {workspace?.cycle && (
+          <label className="feedback-filter">
+            <input
+              type="checkbox"
+              checked={!!state.feedbackOnly}
+              onChange={(e) =>
+                review.dispatch({
+                  type: "facets",
+                  feedbackOnly: e.target.checked,
+                })
+              }
+            />{" "}
+            Has unresolved feedback
+          </label>
+        )}
         <Button variant="link" onClick={review.clearFilters}>
-          Clear filters
+          Reset filters
         </Button>
       </details>
       <div className="navigation-heading">
@@ -226,7 +270,7 @@ export function Sidebar({
       </div>
       {!guided && model.sections.length > 0 && (
         <label className="status-filter">
-          <span>Show</span>
+          <span>Status</span>
           <select
             aria-label="Filter review status"
             value={state.filter}
@@ -237,7 +281,7 @@ export function Sidebar({
               })
             }
           >
-            <option value="all">All changes</option>
+            <option value="all">Any status</option>
             <option value="deferred">Needs another look</option>
             <option value="unreviewed">Needs review</option>
             <option value="reviewed">Reviewed</option>
@@ -302,26 +346,23 @@ export function Sidebar({
           </p>
         )}
       </div>
-      {!model.groups.length && model.sections.length > 0 && (
-        <div className="no-path">
-          <Icon name="sparkle" />
-          <div>
-            <p>Want a guided review?</p>
-            <Button variant="link" onClick={openMcp}>
-              Connect your agent <Icon name="arrow" />
-            </Button>
-          </div>
-        </div>
+      {mode === "demo" && <CycleToolbar review={review} />}
+      {!hasGroups && model.sections.length > 0 && (
+        <Button className="no-path" variant="unstyled" onClick={openMcp}>
+          <Icon name="sparkle" /> Connect your agent <Icon name="arrow" />
+        </Button>
       )}
       <div className="sidebar-bottom">
         <Button
           variant="unstyled"
           className="simple-progress"
-          aria-label={`Review summary: ${progress.reviewed} of ${progress.total} sections reviewed`}
+          aria-label={`Review progress ${progress.reviewed} / ${progress.total} sections reviewed`}
           onClick={openSummary}
         >
           <span>
-            <strong>Your review</strong>
+            <strong>
+              Review progress <Icon name="chevron" />
+            </strong>
             <span>
               {progress.reviewed} / {progress.total}
             </span>
@@ -330,10 +371,6 @@ export function Sidebar({
             <span style={{ width: `${progress.percent}%` }} />
           </span>
         </Button>
-        <div className="local-label">
-          <Icon name="lock" />
-          <span>{mode === "demo" ? "Sample diff" : "Local working tree"}</span>
-        </div>
       </div>
     </aside>
   );
@@ -343,65 +380,57 @@ function SectionLink({
   section,
   selected,
   reviewed,
+  deferred,
   onSelect,
   commentCount,
 }: {
   section: ReviewSection;
   selected: boolean;
   reviewed: boolean;
+  deferred: boolean;
   onSelect: () => void;
   commentCount: number;
 }) {
   const split = section.path.lastIndexOf("/");
-  const symbol = section.symbol || section.title || "Changed section";
-  let numbered = section.lines.flatMap((line) =>
-    line.new === null ? [] : [line.new],
-  );
-  if (!numbered.length)
-    numbered = section.lines.flatMap((line) =>
-      line.old === null ? [] : [line.old],
-    );
-  const first = numbered[0],
-    last = numbered.at(-1);
-  const range =
-    first === undefined
-      ? ""
-      : first === last
-        ? `L${first}`
-        : `L${first}–${last}`;
+  const { name, range } = sectionLocation(section);
+  const detail = name || (split < 0 ? section.language || section.role : section.path.slice(0, split));
   return (
     <Button
       variant="unstyled"
       className={`section-link ${selected ? "selected" : ""}`}
       aria-current={selected ? "true" : undefined}
-      aria-label={`${section.role}: ${section.path} — ${symbol}`}
-      aria-describedby={`section-meta-${section.id}`}
       title={section.path}
       onClick={onSelect}
     >
       <span
-        className={`section-list-icon ${reviewed ? "done" : ""}`}
+        className={`section-list-icon ${reviewed ? "done" : deferred ? "deferred" : ""}`}
         aria-hidden="true"
       >
-        {reviewed ? <Icon name="check" /> : <span className="pending-dot" />}
+        {reviewed ? (
+          <Icon name="check" />
+        ) : deferred ? (
+          <Icon name="clock" />
+        ) : (
+          <span className="pending-dot" />
+        )}
       </span>
       <span className="section-copy">
-        <strong>{section.path.slice(split + 1)}</strong>
-        <span className="section-symbol">{symbol}</span>
-        <span className="section-meta" id={`section-meta-${section.id}`}>
-          <span>{split < 0 ? section.role : section.path.slice(0, split)}</span>
-          <span>{range}</span>
+        <strong>
+          <span className="sr-only">{section.role}: {section.path}</span>
+          <span aria-hidden="true">{section.path.slice(split + 1)}</span>
+        </strong>
+        <span className="section-meta">
+          <span title={section.path}>{detail}</span>
+          {range && <span className="section-range">L{range}</span>}
           {commentCount > 0 && (
-            <span
-              className="section-feedback-count"
-              aria-label={`${commentCount} ${commentCount === 1 ? "comment" : "comments"}`}
-            >
+            <span className="section-feedback-count">
               <Icon name="note" />
               {commentCount}
+              <span className="sr-only">{commentCount === 1 ? "comment" : "comments"}</span>
             </span>
           )}
           <span className="sr-only">
-            {reviewed ? "Reviewed" : "Needs review"}
+            {reviewed ? "Reviewed" : deferred ? "Deferred" : "Needs review"}
           </span>
         </span>
       </span>

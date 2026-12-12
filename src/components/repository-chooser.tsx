@@ -259,6 +259,7 @@ export function RepositoryChooser({
               aria-label={
                 switcher ? "Search repositories" : "Search recent repositories"
               }
+              name="repository-search"
               placeholder="Filter…"
               value={query}
               autoComplete="off"
@@ -273,31 +274,26 @@ export function RepositoryChooser({
         {filtered.map((repo) => {
           const current =
             review.mode === "git" && review.workspace?.repo.path === repo.path;
+          const showBranch = switcher && !!repo.branch;
+          const showPath =
+            !showBranch ||
+            repositories.some((r) => r.path !== repo.path && r.name === repo.name);
           return (
             <li key={repo.path}>
               <Button
                 variant="unstyled"
                 className="recent-repository"
                 disabled={disabled}
-                aria-label={`Open ${repo.name} ${repo.path}${repo.activity ? ", " + repo.activity : ""}`}
                 onClick={() => void open(repo.path)}
               >
                 <Icon name="repo" />
                 <span className="recent-copy">
+                  <span className="sr-only">Open</span>
                   <strong>{repo.name}</strong>
                   <small>
-                    {switcher
-                      ? [
-                          repo.branch,
-                          repositories.some(
-                            (r) => r.path !== repo.path && r.name === repo.name,
-                          )
-                            ? repo.path
-                            : null,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ") || repo.path
-                      : repo.path}
+                    {showBranch && repo.branch}
+                    {showBranch && showPath && " · "}
+                    {showPath ? repo.path : <span className="sr-only">{repo.path}</span>}
                   </small>
                   {repo.activity && (
                     <small className={repo.unseen ? "unseen-activity" : ""}>
@@ -580,7 +576,7 @@ export function RepositoryChooser({
                       setPath(event.target.value);
                       setError("");
                     }}
-                    placeholder="/path/to/your/repository"
+                    placeholder="~/projects/repository…"
                     required
                     autoComplete="off"
                     spellCheck={false}
@@ -614,7 +610,7 @@ export function RepositoryChooser({
               {error}
             </p>
           )}
-          {!switcher && repositoryList}
+          {!switcher && repositories.length > 0 && repositoryList}
         </>
       )}
       {importErrors}

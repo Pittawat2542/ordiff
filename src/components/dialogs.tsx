@@ -4,10 +4,8 @@ import { Icon } from "../icons";
 import type { ReviewController } from "../hooks/use-review";
 import type { ReviewAction } from "../types";
 import { Button } from "./ui/button";
-import { Brand } from "./brand";
 import { RepositoryChooser } from "./repository-chooser";
 import { Textarea } from "./ui/textarea";
-import { TextDiffLink } from "./text-diff-link";
 
 export function NativeDialog({
   open,
@@ -78,26 +76,6 @@ export function NativeDialog({
   );
 }
 
-export function Onboarding({ review }: { review: ReviewController }) {
-  return (
-    <section className="onboarding">
-      <div className="welcome-mark">
-        <Brand />
-      </div>
-      <h1>Follow the change.</h1>
-      <p className="welcome-description">
-        Open a local repository to start your review.
-      </p>
-      <RepositoryChooser review={review} />
-      <div className="welcome-secondary">
-        <Button variant="link" onClick={review.startDemo}>
-          Try the sample review
-        </Button>
-        <TextDiffLink />
-      </div>
-    </section>
-  );
-}
 export type DialogKind = "repository" | "mcp" | "help" | "summary";
 const titles = {
   repository: "repository-title",

@@ -8,12 +8,12 @@ import {
   useState,
 } from "react";
 import { useReview } from "./hooks/use-review";
+import { Onboarding } from "./components/onboarding";
 import { Sidebar } from "./components/sidebar";
 import { ReviewContent, ReviewFooter } from "./components/review-content";
 import {
   AppDialog,
   NativeDialog,
-  Onboarding,
   type DialogKind,
 } from "./components/dialogs";
 import { Button } from "./components/ui/button";
@@ -40,6 +40,7 @@ export function App() {
   );
   const [focusSearch, setFocusSearch] = useState(false);
   const [revealAnchor, setRevealAnchor] = useState<FeedbackAnchor | null>(null);
+  const clearReveal = useCallback(() => setRevealAnchor(null), []);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [expanded, setExpanded] = useState(new Set<string>());
   const toggleContext = useCallback((id: string) => {
@@ -50,6 +51,7 @@ export function App() {
     });
   }, []);
   const repositoryTrigger = useRef<HTMLButtonElement>(null);
+  const deferTrigger = useRef<HTMLButtonElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const focusAfterUndo = useRef(false);
@@ -79,7 +81,7 @@ export function App() {
         ) ||
         model.sections.find((s) => s.path === anchor.path);
       if (!target) return;
-      review.dispatch({ type: "view", view: "all" });
+      review.clearFilters();
       review.dispatch({ type: "section", id: target.id });
       setRevealAnchor({ ...anchor });
       setFeedbackOpen(false);
@@ -182,9 +184,18 @@ export function App() {
   }
   useEffect(() => {
     function keyboard(event: KeyboardEvent) {
-      if (overflowOpen) return;
-      if ((event.metaKey || event.ctrlKey) && event.shiftKey && event.key.toLowerCase() === "k"
-          && !dialog && !promptOpen && !document.querySelector("dialog[open]")) {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        overflowOpen ||
+        document.querySelector("dialog[open]")
+      )
+        return;
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        event.key.toLowerCase() === "k"
+      ) {
         event.preventDefault();
         if (repositoryTrigger.current) {
           repositoryTrigger.current.focus({ preventScroll: true });
@@ -194,7 +205,8 @@ export function App() {
         }
         return;
       }
-      if (repositoryTrigger.current?.getAttribute("aria-expanded") === "true") return;
+      if (repositoryTrigger.current?.getAttribute("aria-expanded") === "true")
+        return;
       if (
         (event.metaKey || event.ctrlKey) &&
         event.key.toLowerCase() === "k" &&
@@ -229,12 +241,13 @@ export function App() {
       }
       if (
         !workspace ||
+        !model.getActiveSection(state) ||
         (model.getReviewStatus(state) !== "reviewing" && !state.revisit)
       )
         return;
       if (event.key.toLowerCase() === "d") {
         event.preventDefault();
-        review.deferAndContinue();
+        if (!event.repeat) deferTrigger.current?.click();
         return;
       }
       if (event.key.toLowerCase() === "r") {
@@ -314,7 +327,7 @@ export function App() {
               buildPrompt={buildPrompt}
               openDialog={openDialog}
             />
-            {workspace && <CycleToolbar review={review} />}
+            {workspace?.cycle && <CycleToolbar review={review} />}
           </div>
           <div className="review-scroll" ref={scrollRef}>
             <div id="review-content" tabIndex={-1}>
@@ -322,6 +335,7 @@ export function App() {
                 <ReviewContent
                   review={review}
                   revealAnchor={revealAnchor}
+                  onReveal={clearReveal}
                   detailsOpen={detailsOpen}
                   setDetailsOpen={setDetailsOpen}
                   expanded={expanded}
@@ -337,8 +351,31 @@ export function App() {
             </div>
           </div>
           <div className="review-footer-slot">
+            <div
+              className={`toast ${review.toast || review.canUndo ? "visible" : ""}`}
+
+              role="status"
+              aria-live="polite"
+            >
+              <span>
+                {review.toast ||
+                  (review.undo ? `Section ${review.undo.kind}.` : "")}
+              </span>
+              {review.canUndo && (
+                <Button
+                  variant="link"
+                  onClick={() => {
+                    focusAfterUndo.current = true;
+                    review.undoLastMark();
+                  }}
+                >
+                  Undo
+                </Button>
+              )}
+            </div>
             <ReviewFooter
               review={review}
+              deferTrigger={deferTrigger}
               navigate={navigate}
               onContinue={continueReview}
             />
@@ -384,27 +421,6 @@ export function App() {
         navigate={navigate}
         buildPrompt={buildPrompt}
       />
-      <div
-        className={`toast ${review.toast || review.canUndo ? "visible" : ""}`}
-
-        role="status"
-        aria-live="polite"
-      >
-        <span>
-          {review.toast || (review.canUndo ? "Section reviewed." : "")}
-        </span>
-        {review.canUndo && (
-          <Button
-            variant="link"
-            onClick={() => {
-              focusAfterUndo.current = true;
-              review.undoLastMark();
-            }}
-          >
-            Undo
-          </Button>
-        )}
-      </div>
     </>
   );
 }
