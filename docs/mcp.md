@@ -8,9 +8,9 @@ For the installed macOS app, open Ordiff and use **Connect agent** to copy its c
 
 For browser development:
 
-1. With Node.js 22.13 or later and Git installed, run `npm install`, then `npm run dev` in this checkout. The app and local API share port 5173. A built app started with `npm run preview` supports the same API.
+1. With Node.js 22.13 or later and Git installed, run `npm ci`, then `npm run dev` in this checkout. The app and local API share port 5173. A built app started with `npm run preview` supports the same API.
 2. Click **Connect agent** in the toolbar and copy the configuration into your MCP client. The dialog contains the exact Node executable and server path for this machine.
-3. Ask the agent to pass its absolute checkout path to `get_review_context`. For example, “Read the Ordiff diff for this checkout. Group the changes by behavior and submit a review plan with a useful reading order and grounded explanations.”
+3. Reload the MCP client and [verify the connection](#verify-the-connection) before requesting a plan.
 
 The configuration follows this shape. Replace the example paths with the exact values from the app:
 
@@ -31,6 +31,26 @@ The configuration follows this shape. Replace the example paths with the exact v
 
 Client configuration formats differ; use these command, arguments, and environment values in your client's MCP settings. No API key is required. Use the same configuration across checkouts. The client launches the stdio server; there is no remote MCP endpoint to publish.
 
+## Verify the connection
+
+Keep Ordiff open and select a checkout with changes. Confirm that your client lists the [five tools](#tools), then send it this request with your checkout path substituted.
+
+> Call Ordiff’s `get_review_context` with `repositoryPath` set to `/absolute/path/to/checkout`. Return only `repo`, `snapshotId`, `reviewingOlderSnapshot` and the paths from `sections`. Stop before submitting a plan.
+
+Check that `repo` matches the intended worktree root. An empty `sections` array means the captured comparison has no changes. If you expected local edits, check that **Working changes** is selected for that checkout. If `reviewingOlderSnapshot` is true, the app is displaying a different snapshot. Capturing context leaves that review in place.
+
+To request a plan after this check, use the same conversation.
+
+> Read the changed sections from that capture with `includeDiff` enabled. Group related changes by behavior, explain what to check in each section and submit the reading order with `submit_review_plan` using the original `captureRef`.
+
+| Submission status | What to do in Ordiff |
+| --- | --- |
+| `accepted` | Open the checkout and follow the new behaviors. |
+| `pending-human-acceptance` | Open the checkout and preview the proposal before deciding whether to accept it. |
+| `queued` | Start the Ordiff instance that owns the configured data directory. It imports the handoff on launch. |
+
+If tools are missing, copy **Connect agent** again and restart the client. If a queued plan never appears, check both `ORDIFF_URL` and `ORDIFF_DATA_DIR` against the app’s configuration. The desktop app and browser development server have separate inboxes.
+
 ## Tools
 
 ### Compatibility with 0.4.0
@@ -44,6 +64,19 @@ Treat checkout, comparison, snapshot, section and batch IDs as opaque. Use the `
 Pass `repositoryPath` for the checkout the agent is working in. Subdirectories resolve to their Git worktree root. Ordiff captures the saved comparison for that checkout, defaulting to working changes, and returns a `captureRef`, snapshot version, resolved revisions, and section IDs. When running, Ordiff also returns repository and comparison IDs. Use the same checkout and `snapshotId` to reread that capture. A pathless initial call needs one unambiguous checkout in the running app.
 
 `includeDiff` and `includePlan` default to false. Pass up to 100 `sectionIds` to retrieve a subset. Responses are bounded to 2 MiB: read metadata first and request fewer sections if needed. Binary sections contain descriptions, not bytes. Retained source has a renewable 30-minute capture lease; historical payloads may later be evicted.
+
+To read one hunk from the same capture, copy both fields from `captureRef` into the top level of the next `get_review_context` call and use an ID from `sections[].id`.
+
+```json
+{
+  "repositoryPath": "/absolute/path/to/checkout",
+  "snapshotId": "<captured snapshot ID>",
+  "includeDiff": true,
+  "sectionIds": ["<section ID>"]
+}
+```
+
+Omitting `snapshotId` captures the checkout again. If a capture has expired, start with fresh metadata and rebuild the plan using the new section IDs.
 
 Optional section `modes` gives Git modes for `before` and `after`, including executable files (`100755`) and symbolic links (`120000`). A missing side is null. Link text names the target. Ordiff never reads through the link to produce the diff. With `includeDiff`, `noNewline: true` on a line marks an unterminated last line. Use its old/new coordinates to identify the affected side or both sides. The marker has no separate line number.
 
