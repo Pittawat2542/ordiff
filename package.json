@@ -51,7 +51,7 @@
     "@tauri-apps/api": "^2.12.4",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
-    "dompurify": "^3.4.17",
+    "dompurify": "^3.5.1",
     "exceljs": "^4.4.0",
     "lowlight": "^3.3.0",
     "mammoth": "^1.13.0",
@@ -68,6 +68,10 @@
   },
   "overrides": {
     "exceljs": {
+      "archiver-utils": {
+        "glob": "^14.0.9"
+      },
+      "unzipper": "^0.12.5",
       "uuid": "^11.1.1"
     }
   }
