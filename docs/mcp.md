@@ -33,11 +33,19 @@ Client configuration formats differ; use these command, arguments, and environme
 
 ## Tools
 
+### Compatibility with 0.4.0
+
+The same five stdio tool names and input shapes are supported. Keep using the configuration from **Connect agent** if the executable paths, loopback origin and data root have not changed. Restart the adapter after an upgrade. The packaged integration test exercises a `2025-11-25` initialization and both live and offline plan submission. Use tool discovery for input schemas. Ignore unknown optional result fields.
+
+Treat checkout, comparison, snapshot, section and batch IDs as opaque. Use the `captureRef` from the exact context you inspected. An older capture may have omitted a mode, link target or final-newline marker. A fresh capture can therefore have different IDs even without another edit. Read the new context before proposing a replacement plan. Existing plans and feedback remain tied to their original snapshots.
+
 ### `get_review_context`
 
 Pass `repositoryPath` for the checkout the agent is working in. Subdirectories resolve to their Git worktree root. Ordiff captures the saved comparison for that checkout, defaulting to working changes, and returns a `captureRef`, snapshot version, resolved revisions, and section IDs. When running, Ordiff also returns repository and comparison IDs. Use the same checkout and `snapshotId` to reread that capture. A pathless initial call needs one unambiguous checkout in the running app.
 
 `includeDiff` and `includePlan` default to false. Pass up to 100 `sectionIds` to retrieve a subset. Responses are bounded to 2 MiB: read metadata first and request fewer sections if needed. Binary sections contain descriptions, not bytes. Retained source has a renewable 30-minute capture lease; historical payloads may later be evicted.
+
+Optional section `modes` gives Git modes for `before` and `after`, including executable files (`100755`) and symbolic links (`120000`). A missing side is null. Link text names the target. Ordiff never reads through the link to produce the diff. With `includeDiff`, `noNewline: true` on a line marks an unterminated last line. Use its old/new coordinates to identify the affected side or both sides. The marker has no separate line number.
 
 ### `submit_review_plan`
 
@@ -73,13 +81,13 @@ Reads a published batch by ID, including immutable selected comment revisions, o
 
 ### `report_feedback_outcomes`
 
-Records `addressed`, `not-addressed`, or `needs-clarification` with an explanation, inspected snapshot ID, and published comment revision. Use the tool's advertised input schema for the report envelope. Retrying the same mutation is idempotent. Addressed reports update only the matching current comment revision. Reports against earlier revisions remain historical. Only a human can resolve feedback.
+Pass the repository and comparison IDs, `batchId`, the inspected `snapshotId`, a unique `clientMutationId` and up to 100 `outcomes`. Each outcome names a published `commentId`, an `outcome` of `addressed`, `not-addressed` or `needs-clarification`, and an `explanation`. Include relevant `sectionIds` if useful. The server looks up the published comment revision. Retry the identical payload with the same mutation ID. Addressed reports update only the matching current comment revision. Reports against earlier revisions remain historical. Only a human can resolve feedback.
 
 ## Human handoff
 
 1. Write file, section, or selected-line comments. Intent (Change/Keep/Note) is independent of status (Open/Addressed/Resolved).
-2. Open **Build prompt**, choose files and general instructions, then explicitly publish the MCP batch. Open and Addressed feedback is selected by default; Resolved is opt-in.
-3. Copy the instruction containing the batch ID into your agent. Ordiff does not launch or message the agent.
+2. Open **Build prompt** and select files and instructions. Resolved comments are opt-in. Check the preview and choose **Publish to MCP**. If another client changed the selection or review, choose **Refresh preview**, reread the new text and approve it again. The batch is limited to 2 MiB. Split larger selections by file.
+3. Choose **Copy instruction** and paste it into your agent. Ordiff does not launch or message the agent. After relaunch, reopen **Build prompt** and choose a **Published batch** to recover an instruction. **Review storage → Published feedback → Revoke access** removes that instruction and blocks future reads. It cannot recall prior copies.
 4. After the agent reports outcomes, inspect current code and resolve or reopen comments in the feedback panel.
 5. When **Changes available** appears, choose **Review update** to activate the captured snapshot and begin a new pass. Unchanged previously reviewed sections still need confirmation.
 
@@ -87,7 +95,7 @@ Records `addressed`, `not-addressed`, or `needs-clarification` with an explanati
 
 Git remains read-only. Comparisons support working changes (including staged, unstaged, and non-ignored untracked files), branch merge-base comparisons, and exact commit comparisons. Remote-tracking refs must already exist locally: Ordiff never fetches. Multiple or missing merge bases require an explicit commit comparison.
 
-A visible review client enables shared background detection: lightweight checks every five seconds and full verification no more than once a minute, with backoff. Hidden or disconnected clients stop detection. New contents are announced, never automatically activated. Reconnect resynchronizes resource state.
+A visible review client enables shared background detection. Lightweight checks normally run every five seconds. A signature change triggers a capture, and unchanged signatures are rechecked about once a minute. The detector backs off after failures and stops when the last subscriber disconnects. New contents await human activation. Reconnect resynchronizes resource state.
 
 Review data lives under `.ordiff/reviews/` in development and `~/Library/Application Support/Ordiff/reviews/` on desktop. Workspace selection remains in `workspace.json`. Sample reviews stay isolated in browser storage. See [storage and recovery](development.md#review-storage-and-recovery).
 
