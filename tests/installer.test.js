@@ -66,3 +66,15 @@ test("an app opened during staging prevents replacement", async (t) => {
   }), /still running/);
   assert.equal(await contents(options.target), "0.4.0");
 });
+
+test("the signing command refuses ad-hoc builds and never starts a build with missing credentials", async () => {
+  const { spawnSync } = await import("node:child_process");
+  for (const identity of ["", "-"]) {
+    const result = spawnSync(process.execPath, ["scripts/desktop-sign.mjs"], {
+      env: { APPLE_SIGNING_IDENTITY: identity, PATH: "" },
+      encoding: "utf8",
+    });
+    assert.notEqual(result.status, 0);
+    assert.match(result.stderr, /Developer ID Application/);
+  }
+});
