@@ -313,10 +313,8 @@ export function createApi({
         return reply(response, 200, {
           result: await store.agentFeedback(body.action, body.input),
         });
-      } else if (url.pathname === "/api/review-plan") {
-        const { reviewPlanSchema } = await import("./schema.js");
-        await store.submitPlan(reviewPlanSchema.parse(body));
-      } else return reply(response, 404, { error: "Not found." });
+      } else if (url.pathname === "/api/review-plan") await store.submitPlan(body);
+      else return reply(response, 404, { error: "Not found." });
       return reply(response, 200, {
         revision: store.revision,
         workspace: publicWorkspace(store.snapshot()),

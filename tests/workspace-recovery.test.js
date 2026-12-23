@@ -1,27 +1,16 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { apiClient, tempDirectory, git } from "./fixtures.js";
 import { createHash } from "node:crypto";
-import {
-  mkdir,
-  mkdtemp,
-  readFile,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
-import { Readable } from "node:stream";
 import test from "node:test";
-import { createApi } from "../server/api.js";
 import { readRepository } from "../server/git.js";
 import { WorkspaceStore } from "../server/workspace.js";
 
 async function fixture(t) {
-  const dir = await realpath(await mkdtemp(join(tmpdir(), "ordiff-recovery-")));
-  t.after(() => rm(dir, { recursive: true, force: true }));
+  const dir = await tempDirectory(t);
   const path = join(dir, "project");
-  execFileSync("git", ["init", "-q", "--initial-branch=main", path]);
+  git(dir, "init", "-q", "--initial-branch=main", path);
   const edit = (text) => writeFile(join(path, "note.txt"), text);
   await edit("original text\n");
   return { path, stateFile: join(dir, "workspace.json"), dir, edit };
@@ -89,22 +78,10 @@ test("an agent reading new source never sees decisions belonging to the visible 
 
 test("interruption during a handoff to a new comparison preserves the user's selection", async (t) => {
   const { stateFile, path, edit } = await fixture(t);
-  const git = (...args) =>
-    execFileSync("git", [
-      "-C",
-      path,
-      "-c",
-      "user.name=Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      ...args,
-    ]);
-  git("add", "note.txt");
-  git("commit", "-qm", "base");
+  git(path, "add", "note.txt");
+  git(path, "commit", "-qm", "base");
   await edit("committed change\n");
-  git("commit", "-aqm", "update");
+  git(path, "commit", "-aqm", "update");
   await edit("working change\n");
   const store = new WorkspaceStore({ stateFile });
   const initial = await store.connect(path);
@@ -141,9 +118,11 @@ test("workspace readers see the committed source and pass while activation write
   await edit("second version\n");
   const next = await store.capture();
   const persist = store.reviews.persist.bind(store.reviews);
+  let commits = 0;
   const pending = Promise.withResolvers();
   const release = Promise.withResolvers();
   store.reviews.persist = async (data) => {
+    commits++;
     pending.resolve();
     await release.promise;
     return persist(data);
@@ -156,32 +135,66 @@ test("workspace readers see the committed source and pass while activation write
   const during = store.snapshot();
   release.resolve();
   await activation;
+  assert.equal(commits, 1, "activation should commit the source and pass once");
   assert.equal(during.version, initial.version);
   assert.equal(during.cycle.pass.id, initial.cycle.pass.id);
   assert.equal(store.snapshot().version, next.version);
 });
 
+test("a failed legacy plan save never exposes the replacement or advances the revision", async (t) => {
+  const { path, stateFile } = await fixture(t);
+  const store = new WorkspaceStore({ stateFile });
+  const { version, sections } = await store.connect(path);
+  const submit = (title) => store.submitPlan({
+    version,
+    groups: [{
+      id: "guide", title, description: "",
+      steps: [{ sectionId: sections[0].id, explanation: "" }],
+    }],
+  });
+  await submit("Original");
+  const revision = store.revision;
+  const persist = store.reviews.persist.bind(store.reviews);
+  let during;
+  store.reviews.persist = async (data) => {
+    // The fresh Git capture succeeds before the replacement plan is saved.
+    const comparison = data.comparisons[store.snapshot().comparisonId];
+    if (comparison.passes.at(-1).planRevision === 1) return persist(data);
+    during = store.snapshot();
+    throw new Error("metadata write failed");
+  };
+  await assert.rejects(submit("Replacement"), /metadata write failed/);
+  for (const view of [during, store.snapshot()]) {
+    assert.equal(view.groups[0].title, "Original");
+    assert.equal(view.cycle.pass.planRevision, 1);
+  }
+  assert.equal(store.revision, revision);
+});
+
+test("snapshot readers cannot edit saved plans or previous decisions", async (t) => {
+  const { path } = await fixture(t);
+  const store = new WorkspaceStore();
+  const initial = await store.connect(path);
+  const section = initial.sections[0].id;
+  await store.cycleAction("decision", defer(initial));
+  await store.cycleAction("plan.save", {
+    expectedRevision: 0,
+    groups: [{ id: "g", title: "Original", sections: [section] }],
+  });
+  await store.cycleAction("pass.restart");
+  const view = store.snapshot();
+  view.groups[0].title = "Changed";
+  view.cycle.previousDecisions[section].status = "reviewed";
+  const saved = store.snapshot();
+  assert.equal(saved.groups[0].title, "Original");
+  assert.equal(saved.cycle.previousDecisions[section].status, "deferred");
+});
+
 function client(t, options) {
-  const store = new WorkspaceStore(options);
-  t.after(() => store.close());
-  const api = createApi({ store });
-  return async (url, body) => {
-    const request = Readable.from(body ? [JSON.stringify(body)] : []);
-    Object.assign(request, {
-      method: body ? "POST" : "GET",
-      url: "/api/" + url,
-      headers: { host: "127.0.0.1", "content-type": "application/json" },
-    });
-    let status, data;
-    await api(request, {
-      writeHead(code) {
-        status = code;
-      },
-      end(text) {
-        data = JSON.parse(text);
-      },
-    });
-    return { status, ...data };
+  const request = apiClient(t, new WorkspaceStore(options));
+  return async (endpoint, input) => {
+    const { status, body } = await request(endpoint, input && [JSON.stringify(input)]);
+    return { status, ...JSON.parse(body) };
   };
 }
 
@@ -243,7 +256,7 @@ test("a legacy checkout that cannot fit on first capture leaves the chooser and 
     path,
   );
   const other = join(dir, "other");
-  execFileSync("git", ["init", "-q", other]);
+  git(dir, "init", "-q", other);
   const selected = await request("repository", { path: other });
   assert.equal(selected.workspace.repo.path, other);
   assert.equal((await request("workspace")).restoreError, undefined);

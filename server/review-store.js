@@ -1,4 +1,6 @@
+import { sourceLines } from "./source-lines.js";
 import {
+  feedbackFiles,
   formatPrompt,
   MAX_GENERAL_LENGTH,
   publicationInput,
@@ -17,6 +19,14 @@ import { join, dirname } from "node:path";
 const digest = (value) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex").slice(0, 24);
 const now = () => new Date().toISOString();
+export const isReadAction = (action) =>
+  ["batch.get", "batch.list", "history", "pass.changes"].includes(action);
+export const activePass = (comparison) =>
+  comparison?.passes.findLast((p) => p.id === comparison.activePassId);
+const batchSummary = ({ comments, markdown, general, ...batch }) => ({
+  ...batch,
+  count: comments.length,
+});
 export function cycleError(status, code, message, extra = {}) {
   return Object.assign(new Error(message), { status, code, ...extra });
 }
@@ -79,10 +89,7 @@ function pinnedSnapshots(data, { clearingHistory = false } = {}) {
     if (clearingHistory)
       for (const pass of comparison.passes) historical.add(pass.snapshotId);
     ids.add(comparison.latestSnapshotId);
-    ids.add(
-      comparison.passes.find((p) => p.id === comparison.activePassId)
-        ?.snapshotId,
-    );
+    ids.add(activePass(comparison)?.snapshotId);
     for (const proposal of comparison.proposals)
       if (proposal.status === "pending") ids.add(proposal.snapshotId);
   }
@@ -153,10 +160,23 @@ function newPass(snapshot, previous = null) {
   };
 }
 
-// Payloads are immutable. Capture and eviction replace entries in the index,
-// so a pending write copies only mutable review records and the index itself.
-function draftRecords({ snapshots, ...records }) {
-  return { ...structuredClone(records), snapshots: { ...snapshots } };
+// Snapshot payloads and replay results are immutable. Replace index entries
+// on writes and keep readers on the committed records until persistence.
+function draftRecords(data) {
+  return {
+    ...data,
+    snapshots: { ...data.snapshots },
+    comparisons: { ...data.comparisons },
+  };
+}
+
+function evictedSnapshot(snapshot) {
+  return {
+    ...snapshot,
+    evicted: true,
+    files: [],
+    sections: snapshot.sections.map(({ lines, ...rest }) => rest),
+  };
 }
 
 // v0.4 saved source text but omitted Git's no-newline marker. Recover it
@@ -185,6 +205,7 @@ function restoreLineEndings(snapshot) {
 
 export class ReviewStore {
   #saved = new WeakMap();
+  #sizes = new WeakMap();
   #changes = new WeakMap();
   #pendingCleanup = new Set();
 
@@ -278,10 +299,11 @@ export class ReviewStore {
     return data;
   }
   #bytes(snapshot) {
-    return (
-      this.#saved.get(snapshot)?.bytes ??
-      Buffer.byteLength(JSON.stringify(snapshot))
-    );
+    const cached = this.#saved.get(snapshot)?.bytes ?? this.#sizes.get(snapshot);
+    if (cached !== undefined) return cached;
+    const bytes = Buffer.byteLength(JSON.stringify(snapshot));
+    this.#sizes.set(snapshot, bytes);
+    return bytes;
   }
 
   async #writeSnapshot(directory, snapshot) {
@@ -407,12 +429,7 @@ export class ReviewStore {
       if (pinned.has(snapshot.version)) continue;
       bytes -= this.#bytes(snapshot);
       count--;
-      data.snapshots[snapshot.version] = {
-        ...snapshot,
-        evicted: true,
-        files: [],
-        sections: snapshot.sections.map(({ lines, ...rest }) => rest),
-      };
+      data.snapshots[snapshot.version] = evictedSnapshot(snapshot);
     }
     if (addingSource && bytes + otherBytes > this.limits.maxBytes)
       fail(
@@ -495,10 +512,10 @@ export class ReviewStore {
 
   async capture(snapshot, activate = false, { preserveSelection = false } = {}) {
     const current = await this.load(snapshot.repo.path);
-    // Keep readers on the committed pass while snapshot files and metadata
-    // are being written. The draft shares only immutable source payloads.
     const data = draftRecords(current);
-    const c = this.comparison(data, snapshot);
+    const stored = this.comparison(data, snapshot);
+    const c = { ...stored, passes: [...stored.passes] };
+    data.comparisons[c.id] = c;
     snapshot.comparisonId = c.id;
     snapshot.repositoryId = data.repository.id;
     if (
@@ -506,12 +523,14 @@ export class ReviewStore {
       data.snapshots[snapshot.version].evicted
     )
       data.snapshots[snapshot.version] = structuredClone(snapshot);
-    data.leases ||= {};
-    data.leases[snapshot.version] = Date.now() + this.limits.leaseMs;
+    data.leases = {
+      ...data.leases,
+      [snapshot.version]: Date.now() + this.limits.leaseMs,
+    };
     if (activate) {
       if (!preserveSelection || !data.activeSnapshotId)
         data.activeSnapshotId = snapshot.version;
-      const previous = c.passes.find((p) => p.id === c.activePassId);
+      const previous = activePass(c);
       if (!previous || previous.snapshotId !== snapshot.version) {
         const pass = newPass(snapshot, previous);
         const prior = previous && data.snapshots[previous.snapshotId];
@@ -544,13 +563,32 @@ export class ReviewStore {
     Object.assign(current, data);
     return this.decorate(snapshot);
   }
+  async saveLegacyPlan(snapshot, groups) {
+    const current = await this.load(snapshot.repo.path);
+    const data = draftRecords(current);
+    const c = data.comparisons[snapshot.comparisonId];
+    const pass = activePass(c);
+    if (pass?.snapshotId !== snapshot.version)
+      fail(409, "PASS_CHANGED", "The active review pass changed.");
+    const replacement = {
+      ...pass,
+      groups: structuredClone(groups),
+      planRevision: pass.planRevision + 1,
+      needsUpdating: false,
+    };
+    data.comparisons[c.id] = {
+      ...c,
+      passes: c.passes.map((p) => p === pass ? replacement : p),
+    };
+    await this.persist(data);
+    Object.assign(current, data);
+  }
   decorate(snapshot) {
     const data = this.records.get(snapshot.repo.path);
     if (!data) return snapshot;
-    const c = this.comparison(data, snapshot),
-      pass = c.passes.find(
-        (p) => p.id === c.activePassId && p.snapshotId === snapshot.version,
-      );
+    const c = this.comparison(data, snapshot);
+    const active = activePass(c);
+    const pass = active?.snapshotId === snapshot.version ? structuredClone(active) : null;
     const prior = pass && c.passes.find((p) => p.id === pass.previousPassId),
       previous = prior && data.snapshots[prior.snapshotId];
     const changes =
@@ -570,7 +608,7 @@ export class ReviewStore {
       groups: pass?.groups ?? snapshot.groups,
       cycle: {
         resetId: data.resetId ?? null,
-        pass: structuredClone(pass || null),
+        pass,
         feedback: structuredClone(c.feedback),
         history: c.passes.map((p) => ({
           id: p.id,
@@ -582,16 +620,13 @@ export class ReviewStore {
           available: !data.snapshots[p.snapshotId]?.evicted,
         })),
         changes: structuredClone(changes),
-        previousDecisions: prior?.decisions || {},
+        previousDecisions: prior ? structuredClone(prior.decisions) : {},
         latestSnapshotId: c.latestSnapshotId,
         proposals: structuredClone(
           c.proposals.filter((p) => p.status === "pending"),
         ),
         reports: structuredClone(c.reports),
-        batches: c.batches.map(({ comments, markdown, general, ...b }) => ({
-          ...b,
-          count: comments.length,
-        })),
+        batches: c.batches.map(batchSummary),
         storage: {
           snapshots: Object.values(data.snapshots).filter((s) => !s.evicted)
             .length,
@@ -603,7 +638,9 @@ export class ReviewStore {
       },
     };
   }
-  #snapshot(path, id) {
+  // Internal readers can borrow immutable payloads. Clone before returning
+  // them to callers who could mutate or retain the source.
+  borrowSnapshot(path, id) {
     const snapshot = this.records.get(path)?.snapshots[id];
     if (!snapshot) fail(404, "NOT_FOUND", "Snapshot not found.");
     if (snapshot.evicted)
@@ -615,26 +652,22 @@ export class ReviewStore {
     return snapshot;
   }
   getSnapshot(path, id) {
-    return structuredClone(this.#snapshot(path, id));
+    return structuredClone(this.borrowSnapshot(path, id));
   }
-  // Resolve the active pass inside the workspace queue. Only store operations
-  // may borrow the immutable source. External callers still get a deep copy.
+  // Resolve the active pass inside the workspace queue.
   async actionForComparison(target, action, input) {
     const path = target.repo.path;
     const data = await this.load(path);
     if (data.repository.id !== target.repositoryId)
       fail(409, "REPOSITORY_CHANGED", "The selected repository changed.");
-    const comparison = data.comparisons[target.comparisonId];
-    const pass = comparison?.passes.find(
-      (p) => p.id === comparison.activePassId,
-    );
+    const pass = activePass(data.comparisons[target.comparisonId]);
     if (!pass)
       fail(
         409,
         "COMPARISON_CHANGED",
         "The selected review is no longer available.",
       );
-    return this.action(this.#snapshot(path, pass.snapshotId), action, input);
+    return this.action(this.borrowSnapshot(path, pass.snapshotId), action, input);
   }
   async action(snapshot, action, input = {}) {
     const {
@@ -644,9 +677,9 @@ export class ReviewStore {
       groupsSchema,
       outcomeSchema,
     } = await import("../shared/contracts.js");
-    const current = await this.load(snapshot.repo.path),
-      data = draftRecords(current),
-      c = this.comparison(data, snapshot);
+    const current = await this.load(snapshot.repo.path);
+    const data = draftRecords(current);
+    let c = this.comparison(data, snapshot);
     if (input.repositoryId && input.repositoryId !== data.repository.id)
       fail(409, "REPOSITORY_CHANGED", "The selected repository changed.");
     if (input.comparisonId && input.comparisonId !== c.id)
@@ -661,11 +694,10 @@ export class ReviewStore {
         "REVIEW_RESET",
         "Review data was deleted. Reopen the review before saving.",
       );
-    const pass = c.passes.find((p) => p.id === c.activePassId);
     const mutationKey = input.clientMutationId
       ? `${c.id}:${input.clientMutationId}`
       : null;
-    const mutationDigest = digest([action, input]);
+    const mutationDigest = mutationKey && digest([action, input]);
     if (
       input.clientMutationId &&
       (typeof input.clientMutationId !== "string" ||
@@ -698,6 +730,21 @@ export class ReviewStore {
         );
       return structuredClone(cached);
     }
+    if (!isReadAction(action)) {
+      // Only the selected comparison changes. Its older passes and reports
+      // are immutable, and revoking a published batch only changes its status.
+      const { passes, reports, batches, ...records } = c;
+      c = {
+        ...structuredClone(records),
+        passes: passes.map((p) =>
+          p.id === records.activePassId ? structuredClone(p) : p,
+        ),
+        reports: [...reports],
+        batches: batches.map((batch) => ({ ...batch })),
+      };
+      data.comparisons[c.id] = c;
+    }
+    const pass = activePass(c);
     let result;
     switch (action) {
       case "decision": {
@@ -906,10 +953,12 @@ export class ReviewStore {
             input.review?.version &&
             input.review.version !== snapshot.version
           ) {
-            data.legacyReviews ||= {};
-            data.legacyReviews[key] = input.review;
+            data.legacyReviews = { ...data.legacyReviews, [key]: input.review };
           }
-          data.imports[key] = skipped ? { at: now(), skipped } : now();
+          data.imports = {
+            ...data.imports,
+            [key]: skipped ? { at: now(), skipped } : now(),
+          };
         }
         const skipped = data.imports[key].skipped ?? 0;
         result = { imported: !skipped, skipped };
@@ -938,29 +987,8 @@ export class ReviewStore {
           input.includeGeneral && c.feedback.general.trim()
             ? c.feedback.general
             : "";
-        const files = [...new Set(comments.map((c) => c.path))]
-          .sort()
-          .map((path) => ({
-            path,
-            comments: comments.filter((c) => c.path === path),
-          }));
-        const markdown = formatPrompt(
-          snapshot,
-          files,
-          general,
-          (comment, w) =>
-            !w.sections.some((s) => s.path === comment.path)
-              ? "missing-file"
-              : (comment.anchor && comment.anchor.snapshotId !== w.version) ||
-                  (comment.section &&
-                    !w.sections.some(
-                      (s) =>
-                        s.id === comment.section.id &&
-                        s.path === comment.path,
-                    ))
-                ? "stale-section"
-                : "current",
-        );
+        const files = feedbackFiles({ comments });
+        const markdown = formatPrompt(snapshot, files, general);
         // Rebuild the exact approved selection inside the workspace queue.
         const ordered = files.flatMap((file) => file.comments);
         const expected = await publicationInput(
@@ -995,12 +1023,7 @@ export class ReviewStore {
         break;
       }
       case "batch.list":
-        return c.batches
-          .filter((b) => b.status === "published")
-          .map(({ comments, markdown, general, ...b }) => ({
-            ...b,
-            count: comments.length,
-          }));
+        return c.batches.filter((b) => b.status === "published").map(batchSummary);
       case "batch.get": {
         const batch = c.batches.find(
           (b) => b.id === input.id && b.status === "published",
@@ -1086,7 +1109,7 @@ export class ReviewStore {
         break;
       }
       case "plan.propose": {
-        const target = this.getSnapshot(snapshot.repo.path, input.snapshotId);
+        const target = this.borrowSnapshot(snapshot.repo.path, input.snapshotId);
         if (target.comparisonId !== c.id)
           fail(
             409,
@@ -1161,7 +1184,7 @@ export class ReviewStore {
       }
       case "history":
         return {
-          passes: c.passes,
+          passes: structuredClone(c.passes),
           snapshots: Object.values(data.snapshots)
             .filter((s) => s.comparisonId === c.id)
             .map((s) => ({
@@ -1184,13 +1207,7 @@ export class ReviewStore {
         data.mutations = {};
         data.mutationDigests = {};
         for (const [id, s] of Object.entries(data.snapshots))
-          if (id !== snapshot.version)
-            data.snapshots[id] = {
-              ...s,
-              evicted: true,
-              files: [],
-              sections: s.sections.map(({ lines, ...rest }) => rest),
-            };
+          if (id !== snapshot.version) data.snapshots[id] = evictedSnapshot(s);
         const fresh = this.comparison(data, snapshot),
           next = newPass(snapshot);
         fresh.passes = [next];
@@ -1203,14 +1220,7 @@ export class ReviewStore {
       case "storage.clear": {
         const referenced = pinnedSnapshots(data, { clearingHistory: true });
         for (const [id, s] of Object.entries(data.snapshots))
-          if (!referenced.has(id)) {
-            data.snapshots[id] = {
-              ...s,
-              evicted: true,
-              files: [],
-              sections: s.sections.map(({ lines, ...rest }) => rest),
-            };
-          }
+          if (!referenced.has(id)) data.snapshots[id] = evictedSnapshot(s);
         result = { cleared: true };
         break;
       }
@@ -1218,9 +1228,8 @@ export class ReviewStore {
         fail(404, "UNKNOWN_ACTION", "Unknown review operation.");
     }
     if (mutationKey) {
-      data.mutations[mutationKey] = structuredClone(result);
-      data.mutationDigests ||= {};
-      data.mutationDigests[mutationKey] = mutationDigest;
+      data.mutations = { ...data.mutations, [mutationKey]: structuredClone(result) };
+      data.mutationDigests = { ...data.mutationDigests, [mutationKey]: mutationDigest };
       const keys = Object.keys(data.mutations);
       for (const key of keys.slice(0, Math.max(0, keys.length - 2000))) {
         delete data.mutations[key];
@@ -1242,16 +1251,13 @@ export class ReviewStore {
     );
     if (!f) fail(422, "INVALID_ANCHOR", "Choose a file from this snapshot.");
     if (anchor.startLine) {
-      const text = f[`${anchor.side}Text`];
-      if (typeof text !== "string")
+      const { startLine, endLine, side } = anchor;
+      const page = sourceLines(f, side, startLine, endLine - startLine + 1);
+      if (!page)
         fail(422, "INVALID_ANCHOR", "Text is unavailable on this side.");
-      const rows = text.split("\n");
-      if (rows.at(-1) === "") rows.pop();
-      if (anchor.endLine > rows.length)
+      if (endLine > page.totalLines)
         fail(422, "INVALID_ANCHOR", "The selection is outside the file.");
-      anchor.quote = rows
-        .slice(anchor.startLine - 1, anchor.endLine)
-        .join("\n");
+      anchor.quote = page.rows.join("\n");
       if (Buffer.byteLength(anchor.quote) > 16384)
         fail(413, "ANCHOR_LIMIT", "Select no more than 16 KiB of text.");
     }
@@ -1259,21 +1265,23 @@ export class ReviewStore {
 }
 
 export function validateGroups(snapshot, groups) {
+  const valid = new Set(snapshot.sections.map((section) => section.id));
   const ids = new Set();
   for (const g of groups) {
     if (ids.has(g.id))
       fail(422, "DUPLICATE_GROUP", "Group IDs must be unique.");
     ids.add(g.id);
+    const sections = new Set(g.sections);
     if (
-      new Set(g.sections).size !== g.sections.length ||
-      g.sections.some((id) => !snapshot.sections.some((s) => s.id === id))
+      sections.size !== g.sections.length ||
+      g.sections.some((id) => !valid.has(id))
     )
       fail(
         422,
         "UNKNOWN_SECTION",
         "Groups must contain unique, existing sections.",
       );
-    if (Object.keys(g.explanations).some((id) => !g.sections.includes(id)))
+    if (Object.keys(g.explanations).some((id) => !sections.has(id)))
       fail(
         422,
         "INVALID_EXPLANATION",

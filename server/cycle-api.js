@@ -1,3 +1,4 @@
+import { sourceLines } from "./source-lines.js";
 import { readPreviewFile } from "./files.js";
 import { listRefs, listCommits } from "./git.js";
 import { cycleError } from "./review-store.js";
@@ -92,7 +93,7 @@ export async function cycleRoute(store, request, url, body, reply) {
         path,
       ))
   ) {
-    const snapshot = store.reviews.getSnapshot(workspace.repo.path, match[1]);
+    const snapshot = store.reviews.borrowSnapshot(workspace.repo.path, match[1]);
     if (
       scope.has("comparisonId") &&
       scope.get("comparisonId") !== snapshot.comparisonId
@@ -152,31 +153,26 @@ export async function cycleRoute(store, request, url, body, reply) {
       });
       return true;
     }
-    const text = file[`${side}Text`];
-    if (typeof text !== "string")
+    const start = Math.max(1, Number(scope.get("start")) || 1);
+    const page = sourceLines(file, side, start, pagination().limit);
+    if (!page)
       throw cycleError(
         413,
         "TEXT_UNAVAILABLE",
         "Full text is unavailable for this revision. Use its preview or download.",
       );
-    const rows = text.split("\n");
-    const noNewline = rows.at(-1) !== "";
-    if (!noNewline) rows.pop();
-    const start = Math.max(1, Number(url.searchParams.get("start")) || 1),
-      { limit } = pagination();
+    const { rows, totalLines, noNewline } = page;
     reply(200, {
       snapshotId: snapshot.version,
       fileId: file.id,
       side,
       start,
-      totalLines: rows.length,
-      lines: rows
-        .slice(start - 1, start - 1 + limit)
-        .map((text, i) => ({
-          number: start + i,
-          text,
-          ...(noNewline && start + i === rows.length ? { noNewline: true } : {}),
-        })),
+      totalLines,
+      lines: rows.map((text, i) => ({
+        number: start + i,
+        text,
+        ...(noNewline && start + i === totalLines ? { noNewline: true } : {}),
+      })),
     });
     return true;
   }

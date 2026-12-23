@@ -3,7 +3,13 @@ import { acquireDataLock } from "./data-lock.js";
 import { readFile, mkdir, writeFile, rename } from "node:fs/promises";
 import { dirname, isAbsolute } from "node:path";
 import { readRepository, repositoryRoot } from "./git.js";
-import { ReviewStore, cycleError, validateGroups } from "./review-store.js";
+import {
+  ReviewStore,
+  activePass,
+  cycleError,
+  isReadAction,
+  validateGroups,
+} from "./review-store.js";
 import { EventEmitter } from "node:events";
 
 export class WorkspaceStore extends EventEmitter {
@@ -75,16 +81,15 @@ export class WorkspaceStore extends EventEmitter {
       ...changes,
     });
   }
-  async #savedSnapshot(path, comparisonId) {
+  async #savedSnapshot(path, comparisonId, { borrow = false } = {}) {
     const data = await this.reviews.load(path);
-    let id = data.activeSnapshotId;
-    if (comparisonId) {
-      const comparison = data.comparisons[comparisonId];
-      id = comparison?.passes.find(
-        (p) => p.id === comparison.activePassId,
-      )?.snapshotId;
-    }
-    return id ? this.reviews.getSnapshot(path, id) : null;
+    const id = comparisonId
+      ? activePass(data.comparisons[comparisonId])?.snapshotId
+      : data.activeSnapshotId;
+    if (!id) return null;
+    return borrow
+      ? this.reviews.borrowSnapshot(path, id)
+      : this.reviews.getSnapshot(path, id);
   }
   async checkoutSnapshot(repositoryId, comparisonId) {
     if (!repositoryId) return this.snapshot();
@@ -137,7 +142,9 @@ export class WorkspaceStore extends EventEmitter {
   agentContext(input) {
     return this.run(async () => {
       const path = await this.#agentPath(input);
-      const visible = await this.#savedSnapshot(path, input.comparisonId);
+      const visible = await this.#savedSnapshot(path, input.comparisonId, {
+        borrow: true,
+      });
       const data = this.reviews.records.get(path);
       if (
         (input.repositoryId && input.repositoryId !== data.repository.id) ||
@@ -153,8 +160,7 @@ export class WorkspaceStore extends EventEmitter {
         raw = this.reviews.getSnapshot(path, input.snapshotId);
       } else {
         raw = await readRepository(path, visible?.comparison);
-        const oldLatest =
-          visible && this.reviews.decorate(visible).cycle.latestSnapshotId;
+        const oldLatest = data.comparisons[visible?.comparisonId]?.latestSnapshotId;
         await this.#captureSource(raw);
         const recovered = this.#storageWarnings.delete(raw.comparisonId);
         if (visible && (recovered || oldLatest !== raw.version)) {
@@ -208,11 +214,9 @@ export class WorkspaceStore extends EventEmitter {
     const path = snapshot.repo.path;
     const data = await this.reviews.load(path);
     const comparison = this.reviews.comparison(data, snapshot);
-    const pass = comparison.passes.find(
-      (p) => p.id === comparison.activePassId,
-    );
+    const pass = activePass(comparison);
     const display = pass
-      ? this.reviews.getSnapshot(path, pass.snapshotId)
+      ? this.reviews.borrowSnapshot(path, pass.snapshotId)
       : snapshot;
     if (
       !data.snapshots[snapshot.version] ||
@@ -264,7 +268,9 @@ export class WorkspaceStore extends EventEmitter {
   agentFeedback(action, input) {
     return this.run(async () => {
       const path = await this.#agentPath(input);
-      const snapshot = await this.#savedSnapshot(path, input.comparisonId);
+      const snapshot = await this.#savedSnapshot(path, input.comparisonId, {
+        borrow: true,
+      });
       if (!snapshot)
         throw cycleError(
           404,
@@ -400,10 +406,7 @@ export class WorkspaceStore extends EventEmitter {
       });
       if (saved.plan?.version === this.#current.version) {
         // connect() just read Git. Restore against that snapshot without scanning it again.
-        await this.run(async () => {
-          this.#applyPlan(this.#current, saved.plan);
-          await this.persist();
-        });
+        await this.run(() => this.#applyPlan(saved.plan, this.#current));
       }
     } catch (error) {
       if (error.code === "STORAGE_LIMIT" && !this.#current) {
@@ -417,16 +420,15 @@ export class WorkspaceStore extends EventEmitter {
         throw error;
     }
   }
-  async persist() {
-    if (this.#current) {
-      const data = this.reviews.records.get(this.#current.repo.path);
-      if (data) await this.reviews.persist(data);
-    }
-    if (this.#current)
-      this.#remember(this.#current, {
-        comparison: this.#current.comparison,
-        comparisonId: this.#current.comparisonId,
-      });
+  // capture() already committed both the source and its active pass.
+  async #select(snapshot) {
+    this.#current = snapshot;
+    this.#plan = null;
+    this.revision++;
+    this.#remember(snapshot, {
+      comparison: snapshot.comparison,
+      comparisonId: snapshot.comparisonId,
+    });
     await this.persistIndex();
   }
   async persistIndex(type, target) {
@@ -567,10 +569,7 @@ export class WorkspaceStore extends EventEmitter {
     if (snapshot.version !== this.#current.version) {
       snapshot.planStatus =
         this.#plan || this.#current.planStatus === "stale" ? "stale" : "none";
-      this.#current = snapshot;
-      this.#plan = null;
-      this.revision++;
-      await this.persist();
+      await this.#select(snapshot);
     } else if (recovered) {
       this.emit("revision", ++this.revision, "review-updated", snapshot);
     }
@@ -630,9 +629,7 @@ export class WorkspaceStore extends EventEmitter {
         action,
         input,
       );
-      if (
-        !["batch.get", "batch.list", "history", "pass.changes"].includes(action)
-      ) {
+      if (!isReadAction(action)) {
         this.revision++;
         this.emit(
           "revision",
@@ -659,19 +656,13 @@ export class WorkspaceStore extends EventEmitter {
   selectComparison(spec, repositoryId) {
     return this.run(async () => {
       if (!this.#current) throw new Error("Open a repository first.");
-      if (repositoryId && repositoryId !== this.snapshot().repositoryId)
+      if (repositoryId && repositoryId !== this.#current.repositoryId)
         throw cycleError(
           409,
           "REPOSITORY_CHANGED",
           "The selected repository changed.",
         );
-      const snapshot = await readRepository(this.#current.repo.path, spec);
-      await this.reviews.capture(snapshot, true);
-      this.#current = snapshot;
-      this.#plan = null;
-      this.revision++;
-      await this.persist();
-      return this.snapshot();
+      return this.#activate(await readRepository(this.#current.repo.path, spec));
     });
   }
   activateSnapshot(id, expectedPassId) {
@@ -682,94 +673,49 @@ export class WorkspaceStore extends EventEmitter {
       )
         throw cycleError(409, "PASS_CHANGED", "The active pass changed.");
       const snapshot = this.reviews.getSnapshot(this.#current.repo.path, id);
-      if (snapshot.comparisonId !== this.snapshot().comparisonId)
+      if (snapshot.comparisonId !== this.#current.comparisonId)
         throw new Error("Snapshot belongs to another comparison.");
-      await this.reviews.capture(snapshot, true);
-      this.#current = snapshot;
-      this.#plan = null;
-      this.revision++;
-      await this.persist();
-      return this.snapshot();
+      return this.#activate(snapshot);
     });
+  }
+  async #activate(snapshot) {
+    await this.reviews.capture(snapshot, true);
+    await this.#select(snapshot);
+    return this.snapshot();
   }
   submitPlan(plan) {
-    return this.run(async () => {
-      const snapshot = await this.updateFromGit();
-      this.#applyPlan(snapshot, plan);
-      await this.persist();
-      return this.#current;
-    });
+    return this.run(() => this.#applyPlan(plan));
   }
-  #applyPlan(snapshot, plan) {
+  async #applyPlan(input, snapshot) {
+    const { reviewPlanSchema } = await import("./schema.js");
+    const plan = reviewPlanSchema.parse(input);
+    snapshot ??= await this.updateFromGit();
     if (plan.version !== snapshot.version)
       throw new Error(
         "The diff changed. Read the current context and submit a plan for the new version.",
       );
-    if (
-      !Array.isArray(plan.groups) ||
-      !plan.groups.length ||
-      plan.groups.length > 100
-    )
-      throw new Error("A review plan needs between 1 and 100 behavior groups.");
     const validIds = new Set(snapshot.sections.map((section) => section.id));
     const groupIds = new Set();
-    const groups = plan.groups.map((group) => {
-      if (
-        typeof group.id !== "string" ||
-        !/^[a-zA-Z0-9_-]{1,80}$/.test(group.id) ||
-        groupIds.has(group.id)
-      )
+    const firstGroup = new Map();
+    const groups = plan.groups.map(({ steps, ...group }) => {
+      if (groupIds.has(group.id))
         throw new Error("Behavior identifiers must be unique simple names.");
-      if (
-        typeof group.title !== "string" ||
-        !group.title.trim() ||
-        group.title.length > 160 ||
-        typeof group.description !== "string" ||
-        group.description.length > 1000
-      )
+      if (!group.title.trim())
         throw new Error("Each behavior needs a short title and description.");
-      if (
-        !Array.isArray(group.steps) ||
-        !group.steps.length ||
-        group.steps.length > 500
-      )
-        throw new Error("Each behavior needs at least one step.");
       groupIds.add(group.id);
-      const seen = new Set();
       const explanations = {};
-      for (const step of group.steps) {
-        if (!validIds.has(step.sectionId))
-          throw new Error(`Unknown diff section: ${step.sectionId}`);
-        if (seen.has(step.sectionId))
+      const sections = steps.map(({ sectionId, explanation }) => {
+        if (!validIds.has(sectionId))
+          throw new Error(`Unknown diff section: ${sectionId}`);
+        if (Object.hasOwn(explanations, sectionId))
           throw new Error("A behavior cannot repeat the same section.");
-        if (
-          typeof step.explanation !== "string" ||
-          step.explanation.length > 2000
-        )
-          throw new Error("Step explanations must be short text.");
-        seen.add(step.sectionId);
-        explanations[step.sectionId] = step.explanation;
-      }
-      return {
-        id: group.id,
-        title: group.title,
-        short: group.title,
-        description: group.description,
-        sections: [...seen],
-        explanations,
-      };
+        if (!firstGroup.has(sectionId)) firstGroup.set(sectionId, group.id);
+        explanations[sectionId] = explanation;
+        return sectionId;
+      });
+      return { ...group, short: group.title, sections, explanations };
     });
-    const data = this.reviews.records.get(snapshot.repo.path);
-    if (data) {
-      const comparison = this.reviews.comparison(data, snapshot);
-      const pass = comparison.passes.find(
-        (p) => p.id === comparison.activePassId,
-      );
-      if (pass) {
-        pass.groups = groups;
-        pass.planRevision++;
-      }
-    }
+    await this.reviews.saveLegacyPlan(snapshot, groups);
     this.#plan = plan;
     this.#current = {
       ...snapshot,
@@ -777,11 +723,11 @@ export class WorkspaceStore extends EventEmitter {
       planStatus: "current",
       sections: snapshot.sections.map((section) => ({
         ...section,
-        group:
-          groups.find((group) => group.sections.includes(section.id))?.id ||
-          null,
+        group: firstGroup.get(section.id) ?? null,
       })),
     };
     this.revision++;
+    await this.persistIndex();
+    return this.snapshot();
   }
 }

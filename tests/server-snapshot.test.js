@@ -1,15 +1,8 @@
+import { cycleRoute } from "../server/cycle-api.js";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {
-  mkdtemp,
-  readFile,
-  readdir,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
-import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tempDirectory, testRepository } from "./fixtures.js";
 import { join } from "node:path";
 import { ReviewStore } from "../server/review-store.js";
 import { WorkspaceStore } from "../server/workspace.js";
@@ -30,41 +23,36 @@ function snapshot(version) {
   };
 }
 
-test("scoped decisions use the stored active pass without traversing source lines", async () => {
+async function scopedDecision() {
   const store = new WorkspaceStore();
   const target = await store.reviews.capture(snapshot("a"), true);
-  const saved = store.reviews.records.get(target.repo.path).snapshots.a;
-  let reads = 0;
-  const lines = saved.sections[0].lines;
-  Object.defineProperty(saved.sections[0], "lines", {
-    enumerable: true,
-    get() {
-      reads++;
-      return lines;
-    },
-  });
   const decision = {
     sectionId: "section-a",
     passId: target.cycle.pass.id,
     expectedRevision: 0,
     status: "reviewed",
   };
+  return { store, target, decision };
+}
+
+function forbidHunkReads(store, target) {
+  const saved = store.reviews.records.get(target.repo.path).snapshots[target.version];
+  Object.defineProperty(saved.sections[0], "lines", {
+    get() { assert.fail("This operation should not copy source hunks"); },
+  });
+}
+
+test("scoped decisions use the stored active pass without traversing source lines", async () => {
+  const { store, target, decision } = await scopedDecision();
+  forbidHunkReads(store, target);
   // The request target is a routing hint. Its sections are not authoritative.
   await store.cycleAction("decision", decision, { ...target, sections: [] });
   const current = store.reviews.decorate(target);
   assert.equal(current.cycle.pass.decisions["section-a"].status, "reviewed");
-  assert.equal(reads, 0, "a metadata-only save should not copy the diff");
 });
 
 test("a scoped decision rejects mismatched identities and stale pass targets", async () => {
-  const store = new WorkspaceStore();
-  const target = await store.reviews.capture(snapshot("a"), true);
-  const decision = {
-    sectionId: "section-a",
-    passId: target.cycle.pass.id,
-    expectedRevision: 0,
-    status: "reviewed",
-  };
+  const { store, target, decision } = await scopedDecision();
   await assert.rejects(
     store.cycleAction("decision", decision, {
       ...target,
@@ -80,9 +68,7 @@ test("a scoped decision rejects mismatched identities and stale pass targets", a
 });
 
 test("a reset from a stale tab cannot evict the comparison selected in another tab", async (t) => {
-  const path = await realpath(await mkdtemp(join(tmpdir(), "ordiff-tabs-")));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  execFileSync("git", ["init", "-q", path]);
+  const path = await testRepository(t);
   const repo = { name: "fixture", path };
   const store = new WorkspaceStore();
   const previous = await store.reviews.capture(
@@ -110,23 +96,31 @@ test("a reset from a stale tab cannot evict the comparison selected in another t
   assert.equal(store.reviews.getSnapshot(path, "b").version, "b");
 });
 
-test("reopening resumes interrupted eviction without removing another checkout's source", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "ordiff-eviction-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const state = join(dir, "workspace.json");
+async function savedHistory(t) {
+  const state = join(await tempDirectory(t), "workspace.json");
   const store = new ReviewStore(state);
-  await store.capture(
-    {
-      ...snapshot("old"),
-      files: [{ beforeText: "shared", afterText: "evicted" }],
-    },
-    true,
-  );
+  const files = [{ beforeText: "shared", afterText: "evicted" }];
+  await store.capture({ ...snapshot("old"), files }, true);
   const active = await store.capture(snapshot("active"), true);
   const folder = (await readdir(store.root)).find((name) => name !== "blobs");
   const metadataFile = join(store.root, folder, "metadata.json");
   const payloadFile = join(store.root, folder, "snapshots", "old.json");
   const [file] = JSON.parse(await readFile(payloadFile, "utf8")).files;
+  const blobs = join(store.root, "blobs");
+  const blob = join(blobs, file.afterTextHash + ".txt");
+  async function reopen() {
+    const reopened = new ReviewStore(state);
+    await reopened.actionForComparison(active, "general", {
+      expectedRevision: 0,
+      text: "retained",
+    });
+    return reopened;
+  }
+  return { store, state, metadataFile, payloadFile, blobs, blob, reopen };
+}
+
+test("reopening resumes interrupted eviction without removing another checkout's source", async (t) => {
+  const { store, metadataFile, payloadFile, blobs, blob, reopen } = await savedHistory(t);
   await store.capture(
     {
       ...snapshot("other"),
@@ -135,23 +129,15 @@ test("reopening resumes interrupted eviction without removing another checkout's
     },
     true,
   );
-  const blobs = join(store.root, "blobs");
   await writeFile(join(blobs, "notes.txt"), "unmanaged");
 
   // Simulate interruption after committing eviction and before unlinking.
   const metadata = JSON.parse(await readFile(metadataFile, "utf8"));
   metadata.snapshots.old.evicted = true;
   await writeFile(metadataFile, JSON.stringify(metadata));
-  const reopened = new ReviewStore(state);
-  await reopened.actionForComparison(active, "general", {
-    expectedRevision: 0,
-    text: "retained",
-  });
-
+  const reopened = await reopen();
   await assert.rejects(readFile(payloadFile), { code: "ENOENT" });
-  await assert.rejects(readFile(join(blobs, file.afterTextHash + ".txt")), {
-    code: "ENOENT",
-  });
+  await assert.rejects(readFile(blob), { code: "ENOENT" });
   assert.equal(await readFile(join(blobs, "notes.txt"), "utf8"), "unmanaged");
   await reopened.load("/other");
   assert.equal(
@@ -161,34 +147,15 @@ test("reopening resumes interrupted eviction without removing another checkout's
 });
 
 test("a missing blob alone does not authorize deleting the remaining payload", async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), "ordiff-recovery-"));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const state = join(dir, "workspace.json");
-  const store = new ReviewStore(state);
-  await store.capture(
-    {
-      ...snapshot("old"),
-      files: [{ beforeText: "saved", afterText: "missing" }],
-    },
-    true,
-  );
-  const active = await store.capture(snapshot("active"), true);
-  const folder = (await readdir(store.root)).find((name) => name !== "blobs");
-  const payload = join(store.root, folder, "snapshots", "old.json");
-  const [file] = JSON.parse(await readFile(payload, "utf8")).files;
-  const blob = join(store.root, "blobs", file.afterTextHash + ".txt");
+  const { state, blob, reopen } = await savedHistory(t);
   await rm(blob);
-  const reopened = new ReviewStore(state);
-  await reopened.actionForComparison(active, "general", {
-    expectedRevision: 0,
-    text: "saved",
-  });
-  await writeFile(blob, "missing");
+  await reopen();
+  await writeFile(blob, "evicted");
   const restored = new ReviewStore(state);
   await restored.load("/fixture");
   assert.equal(
     restored.getSnapshot("/fixture", "old").files[0].beforeText,
-    "saved",
+    "shared",
   );
 });
 
@@ -210,4 +177,24 @@ test("clearing history honors unsubmitted capture leases until they expire", asy
     code: "HISTORY_EVICTED",
   });
   assert.equal(store.getSnapshot("/fixture", "newest").version, "newest");
+});
+
+test("paging a file reads only the requested source, preserving blank and unterminated lines", async () => {
+  const store = new WorkspaceStore();
+  const target = await store.reviews.capture({
+    ...snapshot("page"),
+    files: [{ id: "f", beforeText: "", afterText: "a\n".repeat(255) + "\nlast" }],
+  }, true);
+  forbidHunkReads(store, target);
+  const url = new URL("http://localhost/api/snapshots/page/files/f/text?start=256&limit=2");
+  let page;
+  await cycleRoute(
+    { reviews: store.reviews, checkoutSnapshot: () => target },
+    { method: "GET" }, url, {}, (_, value) => { page = value; },
+  );
+  assert.equal(page.totalLines, 257);
+  assert.deepEqual(page.lines, [
+    { number: 256, text: "" },
+    { number: 257, text: "last", noNewline: true },
+  ]);
 });
