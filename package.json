@@ -58,7 +58,7 @@
     "lowlight": "^3.3.0",
     "mammoth": "^1.13.0",
     "mdast-util-from-markdown": "^2.1.0",
-    "papaparse": "^5.7.0",
+    "papaparse": "^5.7.1",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-markdown": "^10.1.0",
@@ -74,6 +74,9 @@
       },
       "unzipper": "^0.12.5",
       "uuid": "^11.1.1"
+    },
+    "jsdom": {
+      "parse5": "^8.1.1"
     }
   }
 }

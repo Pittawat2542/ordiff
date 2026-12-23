@@ -7,6 +7,7 @@
 - Keep search hits visible when switching sections or refining a query. Avoid scroll jumps between split panes with different line lengths.
 - Show both sides of file and symlink swaps and handle directories replaced by files.
 - Keep the saved review plan intact when a write fails. Preserve access to updated behaviors after Undo.
+- Update [PapaParse](https://github.com/advisories/GHSA-2m3w-6mh6-8j3w) for CSV previews and [parse5](https://github.com/advisories/GHSA-wp8c-jm64-5g84) for UI tests to address denial-of-service advisories.
 
 Before upgrading, [back up reviews and drafts](docs/desktop.md#upgrade-from-040-and-roll-back). Restart MCP adapters and reload browser tabs after updating. The storage format and MCP inputs are unchanged from 0.5.0.
 

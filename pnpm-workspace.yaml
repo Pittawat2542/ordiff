@@ -1,6 +1,7 @@
 allowBuilds:
   esbuild: true
 overrides:
+  jsdom>parse5: ^8.1.1
   archiver-utils>glob: ^14.0.9
   exceljs>unzipper: ^0.12.5
   exceljs>uuid: ^11.1.1
