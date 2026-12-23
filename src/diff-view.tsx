@@ -1,11 +1,6 @@
 import { ReviewScope } from "./lib/review-scope";
-import { lazy, memo, Suspense, useContext, useEffect, useState } from "react";
-import {
-  fileUrl,
-  formatSize,
-  MAX_PREVIEW_BYTES,
-  previewKind,
-} from "./lib/file-preview";
+import { lazy, memo, Suspense, useContext, useEffect, useMemo, useState } from "react";
+import { fileUrl, formatSize, MAX_PREVIEW_BYTES, previewKind } from "./lib/file-preview";
 const FilePreview = lazy(() => import("./components/file-preview"));
 import { DiffText } from "./components/diff-text";
 import { Icon, roleIcons } from "./icons";
@@ -36,15 +31,7 @@ function fileMode({ before, after }: NonNullable<DiffSection["modes"]>) {
   return `${modeLabel(before)} → ${modeLabel(after)}`;
 }
 
-export function ChangeCounts({ sections }: { sections: DiffSection[] }) {
-  const count = changeCounts(sections);
-  return (
-    <>
-      <span className="add-count">+{count.add}</span>
-      <span className="remove-count">−{count.remove}</span>
-    </>
-  );
-}
+type Side = "before" | "after";
 interface DiffViewProps {
   section: DiffSection;
   expanded?: boolean;
@@ -86,8 +73,8 @@ function DiffPanel({
   const canPreview = kind !== "unsupported" || section.binary;
   const compareVersions = Boolean(
     section.file?.before &&
-    section.file.after &&
-    (section.binary || !["markdown", "csv", "unsupported"].includes(kind)),
+      section.file.after &&
+      (section.binary || !["markdown", "csv", "unsupported"].includes(kind)),
   );
   const [selectedMode, setMode] = useState<"diff" | "preview">(
     section.binary ? "preview" : "diff",
@@ -103,16 +90,56 @@ function DiffPanel({
   useEffect(() => {
     if (reveal) setMode("diff");
   }, [reveal]);
-  const [side, setSide] = useState<"before" | "after">(
-    section.file?.after === null ? "before" : "after",
-  );
-  const revision = section.file?.[side];
-  const download =
-    section.file && version && revision && revision.size <= MAX_PREVIEW_BYTES
-      ? fileUrl(section.id, version, side, undefined, undefined, scope)
-      : undefined;
+  const [side, setSide] = useState<Side>(section.file?.after === null ? "before" : "after");
   const split = section.path.lastIndexOf("/");
-  const allLines = section.lines || [];
+  const counts = useMemo(() => changeCounts([section]), [section]);
+  const hasExtra = useMemo(() => section.lines?.some((line) => line.extra), [section.lines]);
+  function download(side: Side, label?: string) {
+    const revision = section.file?.[side];
+    if (!version || !revision || revision.size > MAX_PREVIEW_BYTES) return null;
+    return (
+      <a
+        className="file-download"
+        href={fileUrl(section.id, version, side, undefined, undefined, scope)}
+        download={section.path.split("/").at(-1)}
+        aria-label={label}
+      >
+        <Icon name="download" /> Download
+      </a>
+    );
+  }
+
+  function preview(side: Side) {
+    const content = (
+      <Suspense
+        fallback={
+          <div className="preview-loading" role="status">
+            Opening preview…
+          </div>
+        }
+      >
+        <FilePreview
+          section={section}
+          version={version}
+          side={side}
+          showCaption={!compareVersions}
+        />
+      </Suspense>
+    );
+    if (!compareVersions) return content;
+    const label = side === "before" ? "Original" : "Working tree";
+    return (
+      <section key={side} className="file-comparison-pane" aria-label={`${label} file`}>
+        <div className="file-comparison-header">
+          <h3>{label}</h3>
+          <span>{formatSize(section.file![side]!.size)}</span>
+          {download(side, `Download ${label.toLowerCase()} file`)}
+        </div>
+        {content}
+      </section>
+    );
+  }
+
   return (
     <article className="diff-card" id="active-diff">
       <div className="diff-sticky-header">
@@ -126,7 +153,8 @@ function DiffPanel({
               <strong>{section.path.slice(split + 1)}</strong>
             </span>
             <span className="diff-counts" hidden={section.binary}>
-              <ChangeCounts sections={[section]} />
+              <span className="add-count">+{counts.add}</span>
+              <span className="remove-count">−{counts.remove}</span>
             </span>
           </div>
           {onAddComment && (
@@ -135,22 +163,19 @@ function DiffPanel({
                 <Icon name="comment" />
                 Comment on
               </span>
-              <Button
-                variant="unstyled"
-                title="Comment on this entire file"
-                aria-label="Add file comment"
-                onClick={() => onAddComment("file")}
-              >
-                File
-              </Button>
-              <Button
-                variant="unstyled"
-                title="Comment on this section"
-                aria-label="Add section comment"
-                onClick={() => onAddComment("section")}
-              >
-                Section
-              </Button>
+              {(["file", "section"] as const).map((scope) => (
+                <Button
+                  key={scope}
+                  variant="unstyled"
+                  title={
+                    scope === "file" ? "Comment on this entire file" : "Comment on this section"
+                  }
+                  aria-label={`Add ${scope} comment`}
+                  onClick={() => onAddComment(scope)}
+                >
+                  {scope === "file" ? "File" : "Section"}
+                </Button>
+              ))}
             </div>
           )}
         </div>
@@ -204,40 +229,21 @@ function DiffPanel({
           {(mode === "preview" || section.binary) && section.symbol && (
             <span className="preview-symbol">{section.symbol}</span>
           )}
-          {mode === "preview" &&
-            !compareVersions &&
-            section.file?.before &&
-            section.file.after && (
-              <div
-                className="file-version-switch"
-                role="group"
-                aria-label="File version"
-              >
+          {mode === "preview" && !compareVersions && section.file?.before && section.file.after && (
+            <div className="file-version-switch" role="group" aria-label="File version">
+              {(["before", "after"] as const).map((revision) => (
                 <Button
+                  key={revision}
                   variant="unstyled"
-                  aria-pressed={side === "before"}
-                  onClick={() => setSide("before")}
+                  aria-pressed={side === revision}
+                  onClick={() => setSide(revision)}
                 >
-                  Original
+                  {revision === "before" ? "Original" : "Working tree"}
                 </Button>
-                <Button
-                  variant="unstyled"
-                  aria-pressed={side === "after"}
-                  onClick={() => setSide("after")}
-                >
-                  Working tree
-                </Button>
-              </div>
-            )}
-          {download && !(mode === "preview" && compareVersions) && (
-            <a
-              className="file-download"
-              href={download}
-              download={section.path.split("/").at(-1)}
-            >
-              <Icon name="download" /> Download
-            </a>
+              ))}
+            </div>
           )}
+          {!(mode === "preview" && compareVersions) && download(side)}
         </div>
       )}
       <div
@@ -247,24 +253,19 @@ function DiffPanel({
       >
         {canPreview && mode === "preview" ? (
           compareVersions ? (
-            <FileComparison section={section} version={version} />
+            <div className="file-comparison" role="group" aria-label="File comparison">
+              <div className="file-comparison-grid">
+                {preview("before")}
+                {preview("after")}
+              </div>
+            </div>
           ) : (
-            <Suspense
-              fallback={
-                <div className="preview-loading" role="status">
-                  Opening preview…
-                </div>
-              }
-            >
-              <FilePreview section={section} version={version} side={side} />
-            </Suspense>
+            preview(side)
           )
         ) : section.binary ? (
           <div className="binary-change">
             <Icon name="file" />
-            <p>
-              {allLines[0]?.text || "Inspect this binary file in your editor."}
-            </p>
+            <p>{section.lines?.[0]?.text || "Inspect this binary file in your editor."}</p>
           </div>
         ) : (
           <DiffText
@@ -278,82 +279,19 @@ function DiffPanel({
           />
         )}
       </div>
-      {mode === "diff" &&
-        onToggleContext &&
-        allLines.some((line) => line.extra) && (
-          <div className="diff-card-footer">
-            <Button
-              variant="unstyled"
-              className="context-button"
-              aria-expanded={expanded}
-              onClick={onToggleContext}
-            >
-              <Icon name={expanded ? "up" : "down"} />
-              {expanded ? "Hide extra context" : "Show surrounding context"}
-            </Button>
-          </div>
-        )}
+      {mode === "diff" && onToggleContext && hasExtra && (
+        <div className="diff-card-footer">
+          <Button
+            variant="unstyled"
+            className="context-button"
+            aria-expanded={expanded}
+            onClick={onToggleContext}
+          >
+            <Icon name={expanded ? "up" : "down"} />
+            {expanded ? "Hide extra context" : "Show surrounding context"}
+          </Button>
+        </div>
+      )}
     </article>
-  );
-}
-
-function FileComparison({ section, version }: DiffViewProps) {
-  const scope = useContext(ReviewScope);
-  return (
-    <div className="file-comparison" role="group" aria-label="File comparison">
-      <div className="file-comparison-grid">
-        {(["before", "after"] as const).map((side) => {
-          const revision = section.file![side]!;
-          const original = side === "before";
-          return (
-            <section
-              key={side}
-              className="file-comparison-pane"
-              aria-label={original ? "Original file" : "Working tree file"}
-            >
-              <div className="file-comparison-header">
-                <h3>{original ? "Original" : "Working tree"}</h3>
-                <span>{formatSize(revision.size)}</span>
-                {version && revision.size <= MAX_PREVIEW_BYTES && (
-                  <a
-                    className="file-download"
-                    href={fileUrl(
-                      section.id,
-                      version,
-                      side,
-                      undefined,
-                      undefined,
-                      scope,
-                    )}
-                    download={section.path.split("/").at(-1)}
-                    aria-label={
-                      original
-                        ? "Download original file"
-                        : "Download working tree file"
-                    }
-                  >
-                    <Icon name="download" /> Download
-                  </a>
-                )}
-              </div>
-              <Suspense
-                fallback={
-                  <div className="preview-loading" role="status">
-                    Opening preview…
-                  </div>
-                }
-              >
-                <FilePreview
-                  section={section}
-                  version={version}
-                  side={side}
-                  showCaption={false}
-                />
-              </Suspense>
-            </section>
-          );
-        })}
-      </div>
-    </div>
   );
 }

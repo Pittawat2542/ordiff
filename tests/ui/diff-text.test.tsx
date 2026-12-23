@@ -226,6 +226,27 @@ test("display settings close on Escape without losing the chosen layout", () => 
   expect(screen.getByRole("checkbox", { name: "Split view" })).toBeChecked();
 });
 
+test("synchronized split scrolling doesn't bounce back from a shorter line", () => {
+  localStorage.setItem("ordiff.diff-display", '{"split":true,"wrap":false}');
+  render(<DiffView section={section([unchanged(1), unchanged(2)])} />);
+  const [long, short] = screen.getByRole("region")
+    .querySelectorAll<HTMLElement>('[data-split-side="after"]');
+  // Simulate the browser clamping the short line to its maximum offset.
+  let offset = 0;
+  Object.defineProperty(short, "scrollLeft", {
+    get: () => offset,
+    set: (value) => { offset = Math.min(value, 20); },
+  });
+  long.scrollLeft = 80;
+  fireEvent.scroll(long);
+  expect(short.scrollLeft).toBe(20);
+  fireEvent.scroll(short);
+  expect(long.scrollLeft).toBe(80);
+  short.scrollLeft = 10;
+  fireEvent.scroll(short);
+  expect(long.scrollLeft).toBe(10);
+});
+
 test("word changes keep surrounding syntax and the exact source text", () => {
   vi.stubGlobal(
     "Worker",
@@ -254,6 +275,17 @@ test("word changes keep surrounding syntax and the exact source text", () => {
   ).toEqual([before, after]);
 });
 
+test("an all-new file needs no worker copy for word comparisons", () => {
+  let copied = 0;
+  vi.stubGlobal("Worker", class {
+    postMessage(lines: DiffLine[]) { copied += lines.length; }
+    terminate() {}
+  });
+  render(<DiffView section={section([added(1, "new file")])} />);
+  expect(screen.getByText("new file")).toBeVisible();
+  expect(copied).toBe(0);
+});
+
 test("the beginning of a file offers downward context only", () => {
   render(<DiffView version="v1" section={section([unchanged(1)])} />);
   expect(
@@ -276,6 +308,26 @@ test("line comment counts are local to the file and side", () => {
     <DiffView {...props} section={section([unchanged(100)], "b")} />,
   );
   expect(gutter("after", 100)).not.toHaveAccessibleDescription(/comment/);
+});
+
+test("feedback changes do not rescan the entire diff", () => {
+  let reads = 0;
+  const file = section([
+    ...Array.from({ length: 500 }, (_, i) => removed(i + 1, "old")),
+    {
+      ...removed(501, "off page"),
+      get type() { reads++; return "remove" as const; },
+      get extra() { reads++; return false; },
+      get new() { reads++; return null; },
+    },
+    removed(502, "end"),
+  ]);
+  const props = { section: file, version: "v1", onToggleContext() {} };
+  const view = render(<DiffView {...props} />);
+  expect(screen.getByText("−502")).toBeInTheDocument();
+  reads = 0;
+  view.rerender(<DiffView {...props} comments={[comment]} />);
+  expect(reads).toBe(0);
 });
 
 test("revealing a range does not select a line in another file or snapshot", () => {
@@ -444,6 +496,32 @@ test("match navigation reaches hits outside the first highlight window and prese
   expect(region.querySelector("mark")).toBeNull();
 });
 
+test.each([false, true])(
+  "stepping through matches and editing feedback reuse untouched rows (split = %s)",
+  (split) => {
+    localStorage.setItem("ordiff.diff-display", JSON.stringify({ split }));
+    let reads = 0;
+    const file = section([
+      unchanged(100), unchanged(101),
+      { ...unchanged(102), get text() { reads++; return "unrelated"; } },
+    ]);
+    const props = { section: file, query: "line", version: "v1" };
+    const view = render(<DiffView {...props} comments={[comment]} />);
+    const region = screen.getByRole("region");
+    expect(region).toHaveTextContent("unrelated");
+    reads = 0;
+    fireEvent.click(screen.getByText("Next match"));
+    view.rerender(<DiffView {...props} comments={[{ ...comment, text: "Edited" }]} />);
+    const current = region.querySelectorAll('mark[aria-current="true"]');
+    expect(current).toHaveLength(split ? 2 : 1);
+    expect(current[0]).toHaveAttribute("data-search-match", "1:0");
+    expect(gutter("after", 101)).toHaveAccessibleDescription("1 comment");
+    expect(reads).toBe(0);
+    view.rerender(<DiffView {...props} comments={[]} />);
+    expect(gutter("after", 101)).not.toHaveAccessibleDescription(/comment/);
+  },
+);
+
 test("paging the source manually moves the search window to the new page", () => {
   const file = section(
     Array.from({ length: 501 }, (_, i) => added(i + 1, "row")),
@@ -501,11 +579,12 @@ test.each([false, true])(
   },
 );
 
-test("changing diff pages moves keyboard focus to the new gutter", () => {
+test("large diffs retain line numbers and move keyboard focus to the next page", () => {
   const file = section(
-    Array.from({ length: 501 }, (_, i) => added(i + 1, "row")),
+    Array.from({ length: 1001 }, (_, i) => added(i + 1, `row ${i + 1}`)),
   );
   render(<DiffView section={file} />);
+  expect(screen.queryByRole("button", { name: "Select after line 1001" })).toBeNull();
   const next = screen.getByRole("button", { name: "Next diff lines" });
   next.focus();
   fireEvent.click(next);

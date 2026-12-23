@@ -109,23 +109,22 @@ export function highlightLines(
   walk(tree, []);
   return lines;
 }
-export function highlightDiff(section: DiffSection) {
+export function highlightDiff(section: DiffSection): HighlightToken[][] {
   const lines = section.lines || [];
   const language = languageFor(section);
-  const before = highlightLines(
-    lines
-      .filter((line) => line.type !== "add")
-      .map((line) => line.text)
-      .join("\n"),
-    language,
-  );
-  const after = highlightLines(
-    lines
-      .filter((line) => line.type !== "remove")
-      .map((line) => line.text)
-      .join("\n"),
-    language,
-  );
+  if (!language || !lines.length) return lines.map(({ text }) => [{ text }]);
+  const parse = (omit: "remove" | "add") =>
+    highlightLines(
+      lines
+        .filter((line) => line.type !== omit)
+        .map((line) => line.text)
+        .join("\n"),
+      language,
+    );
+  // Unchanged lines always show the updated revision's syntax.
+  const after = parse("remove");
+  if (!lines.some((line) => line.type === "remove")) return after;
+  const before = parse("add");
   let oldIndex = 0,
     newIndex = 0;
   return lines.map((line) => {

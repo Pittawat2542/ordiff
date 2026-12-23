@@ -68,23 +68,23 @@ export function useLineGutter(
         ? "before"
         : "after";
     if (horizontal && targetSide === side) return;
-    const buttons = Array.from(
-      event.currentTarget.querySelectorAll<HTMLButtonElement>(
-        "button[data-gutter-side]",
-      ),
+    // Stop at the nearest matching button, skipping syntax token subtrees.
+    const walker = document.createTreeWalker(
+      event.currentTarget,
+      NodeFilter.SHOW_ELEMENT,
+      (node) =>
+        node instanceof HTMLButtonElement && node.dataset.gutterSide === targetSide
+          ? NodeFilter.FILTER_ACCEPT
+          : node.nodeName === "CODE"
+            ? NodeFilter.FILTER_REJECT
+            : NodeFilter.FILTER_SKIP,
     );
-    const start = buttons.indexOf(button);
-    const step =
-      event.key === "ArrowDown" || event.key === "ArrowRight" ? 1 : -1;
-    // A replacement occupies two consecutive rows in unified view.
-    for (let i = start + step; buttons[i]; i += step) {
-      const next = buttons[i];
-      if (next.dataset.gutterSide !== targetSide) continue;
-      next.focus();
-      if (vertical && event.shiftKey)
-        extend(side, Number(button.value), Number(next.value));
-      return;
-    }
+    walker.currentNode = button;
+    const forward = event.key === "ArrowDown" || event.key === "ArrowRight";
+    const next = forward ? walker.nextNode() : walker.previousNode();
+    if (!(next instanceof HTMLButtonElement)) return;
+    next.focus();
+    if (vertical && event.shiftKey) extend(side, Number(button.value), Number(next.value));
   }
 
   return {

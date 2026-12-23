@@ -17,15 +17,14 @@ export function referencesFile(
   );
 }
 
+const noCounts = { before: new Map<number, number>(), after: new Map<number, number>() };
+
 export function countLineComments(
   comments: FeedbackComment[],
   section: DiffSection,
   version?: string,
 ) {
-  const counts = {
-    before: new Map<number, number>(),
-    after: new Map<number, number>(),
-  };
+  let counts: typeof noCounts | undefined;
   for (const { anchor } of comments) {
     if (
       !anchor?.startLine ||
@@ -33,14 +32,15 @@ export function countLineComments(
       !referencesFile(anchor, section, version)
     )
       continue;
-    const side = counts[anchor.side];
     const end = anchor.endLine ?? anchor.startLine;
     // Ranges are limited to 100 lines, including browser-local sample data.
     if (end - anchor.startLine >= 100) continue;
+    counts ??= { before: new Map(), after: new Map() };
+    const side = counts[anchor.side];
     for (let n = anchor.startLine; n <= end; n++)
       side.set(n, (side.get(n) || 0) + 1);
   }
-  return counts;
+  return counts ?? noCounts;
 }
 
 // Match corresponding lines only within one edit. Context separates edits,
@@ -70,7 +70,7 @@ export function whitespaceOnly(lines: DiffLine[]) {
   return changed;
 }
 
-type Match = { row: number; column: number };
+export type Match = { row: number; column: number };
 const MATCH_LIMIT = 20_000;
 export const HIGHLIGHT_WINDOW = 128;
 
@@ -92,9 +92,8 @@ export function findMatches(lines: DiffLine[], query: string) {
 }
 
 // Keep full match navigation while bounding DOM work on dense source lines.
-export function highlightWindow(matches: Match[], index: number) {
+export function highlightWindow(matches: Match[], start: number) {
   const window = new Map<number, Match[]>();
-  const start = index - (index % HIGHLIGHT_WINDOW);
   for (const match of matches.slice(start, start + HIGHLIGHT_WINDOW)) {
     const row = window.get(match.row);
     if (row) row.push(match);

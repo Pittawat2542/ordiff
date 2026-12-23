@@ -9,7 +9,13 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "../../src/App";
 import type { Workspace } from "../../src/types";
-import { emitRevision, openRepositorySettings } from "./setup";
+import { emitRevision, emptyCycle, json, openRepositorySettings, serve } from "./setup";
+import { config, sample, serveWelcome } from "./sample";
+
+beforeEach(() => {
+  document.documentElement.dataset.theme = "light";
+  serveWelcome();
+});
 
 const repo: Workspace = {
   version: "git-v1",
@@ -55,48 +61,6 @@ const repo: Workspace = {
     },
   ],
 };
-const config = {
-  mcpServers: {
-    ordiff: {
-      command: "node",
-      args: ["/ordiff/server/mcp.js"],
-      env: { ORDIFF_URL: "http://127.0.0.1:5173" },
-    },
-  },
-};
-const json = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
-
-beforeEach(() => {
-  document.documentElement.dataset.theme = "light";
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () =>
-      json({
-        revision: 0,
-        workspace: null,
-        defaultPath: "/tmp/real-repo",
-        mcpConfig: config,
-      }),
-    ),
-  );
-});
-async function sample() {
-  const view = render(<App />);
-  await waitFor(() =>
-    expect(
-      screen.getByRole("textbox", { name: "Local repository" }),
-    ).toHaveValue("/tmp/real-repo"),
-  );
-  fireEvent.click(
-    screen.getByRole("button", { name: /Try the sample review/ }),
-  );
-  await screen.findByRole("region", { name: /code diff$/ });
-  return view;
-}
 
 test("welcome and review toolbar offer the text diff utility in a new tab", async () => {
   render(<App />);
@@ -115,17 +79,6 @@ test("welcome and review toolbar offer the text diff utility in a new tab", asyn
   expect(screen.getByRole("link", { name: /Text diff utility/ })).toBeVisible();
 });
 
-test("compact toolbar exposes the utility link inside More", async () => {
-  toolbarWidth(640);
-  await sample();
-  expect(
-    screen.queryByRole("link", { name: /Text diff utility/ }),
-  ).not.toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
-  expect(
-    screen.getByRole("link", { name: /Text diff utility/ }),
-  ).toHaveAttribute("target", "_blank");
-});
 
 test("question mark opens the shortcut reference for reviewing and switching repositories", async () => {
   await sample();
@@ -211,7 +164,7 @@ function toolbarWidth(initialWidth: number) {
   return (width: number) => act(() => notify(width));
 }
 
-test("compact toolbar keeps primary actions visible and runs appearance actions from More", async () => {
+test("compact toolbar keeps primary actions visible and moves text diff and appearance into More", async () => {
   toolbarWidth(640);
   await sample();
   expect(screen.getByRole("button", { name: "Build prompt" })).toBeVisible();
@@ -221,8 +174,10 @@ test("compact toolbar keeps primary actions visible and runs appearance actions 
   expect(
     screen.queryByRole("button", { name: "Switch to dark appearance" }),
   ).not.toBeInTheDocument();
+  expect(screen.queryByRole("link", { name: /Text diff utility/ })).toBeNull();
   const more = screen.getByRole("button", { name: "More actions" });
   fireEvent.click(more);
+  expect(screen.getByRole("link", { name: /Text diff utility/ })).toHaveAttribute("target", "_blank");
   fireEvent.click(
     screen.getByRole("button", { name: "Switch to dark appearance" }),
   );
@@ -375,7 +330,7 @@ test("notes, checklist decisions, review progress, and appearance survive reopen
   expect(document.documentElement.dataset.theme).toBe("dark");
 });
 
-test("mark reviewed follows every behavior and ungrouped section before showing completion", async () => {
+test("completion follows grouped and ungrouped sections, supports Undo and preserves progress when revisiting", async () => {
   await sample();
   for (let index = 0; index < 8; index++)
     fireEvent.click(
@@ -393,7 +348,17 @@ test("mark reviewed follows every behavior and ungrouped section before showing 
     );
   expect(
     screen.getByRole("heading", { name: "All changes reviewed." }),
+  ).toHaveFocus();
+  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+  expect(
+    screen.getByRole("button", {
+      name: "Review progress 9 / 10 sections reviewed",
+    }),
   ).toBeInTheDocument();
+  expect(
+    screen.getByRole("region", { name: "README.md code diff" }),
+  ).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: /Mark reviewed & next/ }));
   fireEvent.click(
     screen.getByRole("button", { name: /View reviewed changes/ }),
   );
@@ -405,6 +370,15 @@ test("mark reviewed follows every behavior and ungrouped section before showing 
       screen.getByRole("navigation", { name: "Changed sections" }),
     ).getAllByRole("button"),
   ).toHaveLength(10);
+  fireEvent.click(screen.getByRole("button", { name: /^Continue/ }));
+  expect(
+    screen.getByRole("dialog", { name: "All changes reviewed." }),
+  ).toBeVisible();
+  expect(
+    screen.getByRole("button", {
+      name: "Review progress 10 / 10 sections reviewed",
+    }),
+  ).toBeInTheDocument();
 });
 
 test("keyboard navigation respects text editing and open dialogs", async () => {
@@ -442,6 +416,20 @@ test("keyboard navigation respects text editing and open dialogs", async () => {
       name: "Review progress 1 / 10 sections reviewed",
     }),
   ).toBeInTheDocument();
+});
+
+test("search reveals the hit after switching sections and refining the query", async () => {
+  const { container } = await sample();
+  const scroller = container.querySelector<HTMLElement>(".review-scroll")!;
+  vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(function (this: HTMLElement) {
+    if (this.matches("mark[aria-current]")) scroller.scrollTop = 900;
+  });
+  const search = screen.getByRole("searchbox", { name: "Search all changes" });
+  for (const value of ["LOG_LEV", "LOG_LEVEL"]) {
+    scroller.scrollTop = 128;
+    fireEvent.change(search, { target: { value } });
+    expect(scroller.scrollTop).toBe(900);
+  }
 });
 
 test("search and review filters keep ungrouped changes accessible", async () => {
@@ -522,7 +510,7 @@ test("connects Git, retains it after a failed connection, shows MCP setup, and d
   ).toBeInTheDocument();
 });
 
-test("refreshing a changed diff resets old decisions and exposes a stale agent plan", async () => {
+test("refreshing a changed diff clears decisions and Undo and flags a stale agent plan", async () => {
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url: string) =>
@@ -544,6 +532,7 @@ test("refreshing a changed diff resets old decisions and exposes a stale agent p
       name: "Review progress 1 / 2 sections reviewed",
     }),
   ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Undo" })).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Refresh diff" }));
   await waitFor(() =>
     expect(
@@ -552,6 +541,7 @@ test("refreshing a changed diff resets old decisions and exposes a stale agent p
       }),
     ).toBeInTheDocument(),
   );
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
   expect(
     screen.getByText(
       "Needs updating · The diff changed. Organize behaviors or ask your agent for a new review path.",
@@ -631,12 +621,7 @@ test("context expansion stays with its section while navigating the review", asy
 });
 
 test("a clean Git repository shows no changes rather than a completed review", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () =>
-      json({ revision: 1, workspace: { ...repo, sections: [] } }),
-    ),
-  );
+  serve({ ...repo, sections: [] });
   render(<App />);
   expect(
     await screen.findByRole("heading", { name: "No changes to review." }),
@@ -649,35 +634,6 @@ test("a clean Git repository shows no changes rather than a completed review", a
   ).not.toBeInTheDocument();
 });
 
-test("an older workspace response cannot overwrite a repository opened while it was loading", async () => {
-  let finishLoad!: (value: Response) => void;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn((url: string) =>
-      url === "/api/repository"
-        ? Promise.resolve(json({ revision: 1, workspace: repo }))
-        : new Promise<Response>((resolve) => {
-            finishLoad = resolve;
-          }),
-    ),
-  );
-  render(<App />);
-  fireEvent.change(screen.getByRole("textbox", { name: "Local repository" }), {
-    target: { value: "/tmp/real-repo" },
-  });
-  fireEvent.click(screen.getByRole("button", { name: /Open repository/ }));
-  await screen.findByRole("heading", { name: "All changes" });
-  await act(async () => {
-    finishLoad(json({ revision: 0, workspace: null, mcpConfig: config }));
-  });
-  expect(
-    screen.getByRole("region", { name: "run.ts code diff" }),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Connect agent" }));
-  expect(
-    screen.getByRole("textbox", { name: "MCP client configuration" }),
-  ).toHaveValue(JSON.stringify(config, null, 2));
-});
 
 test("opens progress saved by the original vanilla app without changing its storage format", async () => {
   localStorage.setItem("ordiff.appearance", "dark");
@@ -972,33 +928,6 @@ test("undo expires six seconds after the most recent mark", async () => {
   }
 });
 
-test("undo is invalidated when refreshing to a different diff", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) =>
-      json({
-        revision: url === "/api/refresh" ? 2 : 1,
-        workspace:
-          url === "/api/refresh" ? { ...repo, version: "git-v2" } : repo,
-      }),
-    ),
-  );
-  render(<App />);
-  await screen.findByRole("heading", { name: "All changes" });
-  fireEvent.click(screen.getByRole("button", { name: /Mark reviewed & next/ }));
-  expect(screen.getByRole("button", { name: "Undo" })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: "Refresh diff" }));
-  await waitFor(() =>
-    expect(
-      screen.queryByRole("button", { name: "Undo" }),
-    ).not.toBeInTheDocument(),
-  );
-  expect(
-    screen.getByRole("button", {
-      name: "Review progress 0 / 2 sections reviewed",
-    }),
-  ).toBeInTheDocument();
-});
 
 test("continuing from search reveals the next pending section outside the search results", async () => {
   await sample();
@@ -1013,39 +942,6 @@ test("continuing from search reveals the next pending section outside the search
   expect(
     screen.getByRole("searchbox", { name: "Search all changes" }),
   ).toHaveValue("");
-});
-
-test("undo after completion restores only the last mark and revisiting keeps completion intact", async () => {
-  await sample();
-  for (let index = 0; index < 10; index++)
-    fireEvent.click(
-      screen.getByRole("button", { name: /Mark reviewed & next/ }),
-    );
-  expect(
-    screen.getByRole("heading", { name: "All changes reviewed." }),
-  ).toHaveFocus();
-  fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  expect(
-    screen.getByRole("button", {
-      name: "Review progress 9 / 10 sections reviewed",
-    }),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByRole("region", { name: "README.md code diff" }),
-  ).toBeInTheDocument();
-  fireEvent.click(screen.getByRole("button", { name: /Mark reviewed & next/ }));
-  fireEvent.click(
-    screen.getByRole("button", { name: /View reviewed changes/ }),
-  );
-  fireEvent.click(screen.getByRole("button", { name: /^Continue/ }));
-  expect(
-    screen.getByRole("dialog", { name: "All changes reviewed." }),
-  ).toBeVisible();
-  expect(
-    screen.getByRole("button", {
-      name: "Review progress 10 / 10 sections reviewed",
-    }),
-  ).toBeInTheDocument();
 });
 
 test("changing repositories expires undo even when their diff version matches", async () => {
@@ -1209,28 +1105,7 @@ function cycleWorkspace(): Workspace {
     ...repo,
     repositoryId: "repo",
     comparisonId: "cmp",
-    cycle: {
-      latestSnapshotId: "v2",
-      pass: {
-        id: "p1",
-        snapshotId: repo.version,
-        previousPassId: null,
-        createdAt: "",
-        decisions: {},
-        checks: {},
-        planRevision: 0,
-        groups: [],
-        planHistory: [],
-      },
-      feedback: { comments: [], general: "", revision: 0 },
-      changes: { matches: {}, removed: [] },
-      history: [],
-      previousDecisions: {},
-      proposals: [],
-      reports: [],
-      batches: [],
-      storage: { bytes: 0, snapshots: 1 },
-    },
+    cycle: { ...emptyCycle(repo.version, "p1"), latestSnapshotId: "v2" },
   };
 }
 
@@ -1381,10 +1256,7 @@ test("global search keeps the selected ungrouped section after same-pass updates
 });
 
 test("scan failures notify only the affected checkout without refetching its diff", async () => {
-  const workspace = cycleWorkspace();
-  vi.mocked(fetch).mockImplementation(async () =>
-    json({ revision: 1, workspace }),
-  );
+  serve(cycleWorkspace());
   render(<App />);
   await screen.findByRole("region", { name: "run.ts code diff" });
   const count = vi.mocked(fetch).mock.calls.length;
@@ -1405,10 +1277,7 @@ test("scan failures notify only the affected checkout without refetching its dif
 });
 
 test("feedback presents the save status once", async () => {
-  const workspace = cycleWorkspace();
-  vi.mocked(fetch).mockImplementation(async () =>
-    json({ revision: 1, workspace }),
-  );
+  serve(cycleWorkspace());
   render(<App />);
   fireEvent.click(
     await screen.findByRole("button", { name: /Feedback 0 comments/ }),
@@ -1459,9 +1328,7 @@ test("a guided path shows where each step leads without changing review decision
 });
 
 test("unguided reviews avoid duplicate scopes and show a clear way out of active filters", async () => {
-  vi.mocked(fetch).mockImplementation(async () =>
-    json({ revision: 1, workspace: repo }),
-  );
+  serve(repo);
   render(<App />);
   await screen.findByRole("heading", { name: "All changes" });
   expect(
@@ -1500,9 +1367,7 @@ test("Git hunk headers are presented as readable line ranges and names", async (
       symbol: i ? "@@ -1 +1 @@ function run()" : "@@ -0,0 +1 @@",
     })),
   };
-  vi.mocked(fetch).mockImplementation(async () =>
-    json({ revision: 1, workspace }),
-  );
+  serve(workspace);
   render(<App />);
   await screen.findByRole("region", { name: "run.ts code diff" });
   expect(screen.queryByText(/@@/)).toBeNull();
@@ -1510,7 +1375,7 @@ test("Git hunk headers are presented as readable line ranges and names", async (
   expect(screen.getByText("function run()")).toBeVisible();
 });
 
-test("returning to a deferred section shows why it was set aside", async () => {
+test("the deferred queue keeps sections unreviewed and shows the saved reason", async () => {
   await sample();
   fireEvent.click(screen.getByRole("button", { name: "Defer note" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Reason to revisit" }), {
@@ -1519,6 +1384,7 @@ test("returning to a deferred section shows why it was set aside", async () => {
   fireEvent.click(screen.getByRole("button", { name: /Defer & next/ }));
   expect(screen.queryByText("Check how the API reports a timeout.")).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: /Needs another look/ }));
+  expect(screen.getByRole("button", { name: /Review progress 0 \/ 10/ })).toBeVisible();
   expect(
     screen.getByText("Check how the API reports a timeout."),
   ).toBeVisible();
@@ -1527,10 +1393,7 @@ test("returning to a deferred section shows why it was set aside", async () => {
 });
 
 test("organizing a first behavior focuses its editable title and helps choose a section", async () => {
-  const workspace = cycleWorkspace();
-  vi.mocked(fetch).mockImplementation(async () =>
-    json({ revision: 1, workspace }),
-  );
+  serve(cycleWorkspace());
   render(<App />);
   fireEvent.click(
     await screen.findByRole("button", { name: "Organize behaviors" }),

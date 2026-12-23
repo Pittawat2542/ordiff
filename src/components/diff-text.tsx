@@ -1,5 +1,7 @@
 import { ReviewScope } from "../lib/review-scope";
 import {
+  createContext,
+  useCallback,
   useContext,
   useEffect,
   useId,
@@ -8,6 +10,7 @@ import {
   useState,
   type CSSProperties,
   type ReactNode,
+  type UIEvent,
 } from "react";
 import type {
   DiffLine,
@@ -24,6 +27,7 @@ import {
   findMatches,
   HIGHLIGHT_WINDOW,
   highlightWindow,
+  type Match,
   type TextLine,
   whitespaceOnly,
   withContext,
@@ -66,6 +70,41 @@ const displayLabels = {
   whitespace: "Hide whitespace-only changes",
 };
 
+const markers = {
+  add: { label: "Added", sign: "+", side: "after" },
+  remove: { label: "Removed", sign: "−", side: "before" },
+  context: { label: "Unchanged", sign: "", side: "both" },
+} as const;
+
+const CurrentMatch = createContext<Match | undefined>(undefined);
+function SearchHit({ hit, text }: { hit: Match; text: string }) {
+  const active = hit === useContext(CurrentMatch);
+  return (
+    <mark
+      data-search-match={`${hit.row}:${hit.column}`}
+      aria-current={active || undefined}
+    >
+      {text}
+    </mark>
+  );
+}
+
+// Each programmatic scroll emits its own event, sometimes at a clamped offset.
+const synced = new WeakMap<HTMLElement, number>();
+function syncScroll({ currentTarget: cell }: UIEvent<HTMLDivElement>) {
+  const left = cell.scrollLeft;
+  if (synced.get(cell) === left) return;
+  synced.delete(cell);
+  cell
+    .closest(".split-code")
+    ?.querySelectorAll<HTMLElement>(`[data-split-side="${cell.dataset.splitSide}"]`)
+    .forEach((peer) => {
+      if (Math.abs(peer.scrollLeft - left) <= 1) return;
+      peer.scrollLeft = left;
+      synced.set(peer, peer.scrollLeft);
+    });
+}
+
 function DiffToolbar({
   section,
   display,
@@ -80,6 +119,7 @@ function DiffToolbar({
   openFull: () => void;
 }) {
   const [open, setOpen] = useState(false);
+  const location = useMemo(() => sectionLocation(section), [section]);
   const trigger = useRef<HTMLButtonElement>(null);
   const options = useId();
   return (
@@ -96,7 +136,7 @@ function DiffToolbar({
     >
       <div className="hunk-heading">
         <Icon name="code" />
-        <span title={section.symbol}>{sectionLocation(section).label}</span>
+        <span title={section.symbol}>{location.label}</span>
         {section.language && section.language !== "Code" && (
           <span className="hunk-language">{section.language}</span>
         )}
@@ -172,13 +212,11 @@ export function DiffText({
   const scope = useContext(ReviewScope);
   const query = rawQuery.trim();
   const [display, setDisplay] = useState<Display>(() => {
+    const defaults = { split: false, wrap: true, words: true, whitespace: false };
     try {
-      return {
-        ...{ split: false, wrap: true, words: true, whitespace: false },
-        ...JSON.parse(localStorage.getItem("ordiff.diff-display") || "{}"),
-      };
+      return { ...defaults, ...JSON.parse(localStorage.getItem("ordiff.diff-display") || "{}") };
     } catch {
-      return { split: false, wrap: true, words: true, whitespace: false };
+      return defaults;
     }
   });
   const [selection, setSelection] = useState<Selection | null>(null),
@@ -203,7 +241,10 @@ export function DiffText({
       ? matchMedia("(max-width: 1023px)").matches
       : false,
   );
-  const [spans, setSpans] = useState<Record<number, [number, number]>>({});
+  const [words, setWords] = useState<{
+    lines: DiffLine[];
+    spans: Record<number, [number, number]>;
+  }>();
   const root = useRef<HTMLDivElement>(null),
     request = useRef(0);
   useEffect(() => {
@@ -263,9 +304,14 @@ export function DiffText({
       setFull(true);
     }
   }, [revealAnchor]);
+  const hideSection = useMemo(
+    () => display.whitespace && whitespaceOnly(base),
+    [display.whitespace, base],
+  );
+  const showSyntax = !query && !hideSection;
   const highlighted = useMemo(
-    () => highlightDiff({ ...section, lines: rendered }),
-    [section, rendered],
+    () => (showSyntax ? highlightDiff({ ...section, lines: rendered }) : []),
+    [section, rendered, showSyntax],
   );
   useEffect(() => {
     const media = matchMedia("(max-width: 1023px)");
@@ -280,16 +326,18 @@ export function DiffText({
       /* preferences are optional */
     }
   }, [display]);
+  const spans = display.words && words?.lines === lines ? words.spans : undefined;
   useEffect(() => {
-    if (!display.words || typeof Worker === "undefined") return;
-    const worker = new Worker(
-      new URL("../lib/word-diff.worker.ts", import.meta.url),
-      { type: "module" },
-    );
-    worker.onmessage = (e) => setSpans(e.data);
+    if (!showSyntax || !display.words || spans || typeof Worker === "undefined") return;
+    // The worker pairs consecutive deletion and insertion runs.
+    if (!lines.some((line, i) => line.type === "remove" && lines[i + 1]?.type === "add")) return;
+    const worker = new Worker(new URL("../lib/word-diff.worker.ts", import.meta.url), {
+      type: "module",
+    });
+    worker.onmessage = (e) => setWords({ lines, spans: e.data });
     worker.postMessage(lines);
     return () => worker.terminate();
-  }, [lines, display.words]);
+  }, [lines, display.words, showSyntax, spans]);
   async function loadText(
     side: "before" | "after",
     start: number,
@@ -358,22 +406,28 @@ export function DiffText({
       setLoading(false);
     }
   }
-  function select(side: "before" | "after", number: number, extend: boolean) {
-    setSelection((previous) =>
-      extend && previous?.side === side
-        ? { side, start: previous.start, end: number }
-        : { side, start: number, end: number },
+  function expandButton(direction: "above" | "below") {
+    return (
+      <Button
+        variant="unstyled"
+        className="context-expand"
+        disabled={loading}
+        onClick={() => void context(direction)}
+      >
+        <Icon name={direction === "above" ? "up" : "down"} />
+        Show 20 lines {direction}
+      </Button>
     );
   }
-  function extendRange(side: Selection["side"], from: number, to: number) {
+  const select = useCallback((side: Selection["side"], from: number, to: number, extend = true) => {
     setSelection((previous) => ({
       side,
-      start: previous?.side === side ? previous.start : from,
+      start: extend && previous?.side === side ? previous.start : from,
       end: to,
     }));
-  }
-  const gutter = useLineGutter(extendRange);
-  const fullGutter = useLineGutter(extendRange);
+  }, []);
+  const gutter = useLineGutter(select);
+  const fullGutter = useLineGutter(select);
   function changePage(start: number) {
     gutter.focusNextPage();
     setDiffPage(start);
@@ -490,98 +544,91 @@ export function DiffText({
     () => countLineComments(comments, section, version),
     [comments, section, version],
   );
-  function number(side: "before" | "after", n: number | null) {
-    const count = n === null ? 0 : counts[side].get(n) || 0;
-    return n === null ? (
-      <span className="line-number" />
-    ) : (
-      <button
-        type="button"
-        className="line-number"
-        data-gutter-side={side}
-        value={n}
-        tabIndex={-1}
-        title={`Select ${side} line ${n}. Shift-click to select a range.`}
-        aria-label={`Select ${side} line ${n}`}
-        aria-description={
-          count ? `${count} ${count === 1 ? "comment" : "comments"}` : undefined
-        }
-        aria-pressed={
-          selection?.side === side &&
-          n >= Math.min(selection.start, selection.end) &&
-          n <= Math.max(selection.start, selection.end)
-        }
-        onClick={(event) => select(side, n, event.shiftKey)}
-      >
-        {n}
-        {count > 0 && (
-          <span className="line-comment-count" aria-hidden="true">
-            {" "}
-            •
-          </span>
-        )}
-      </button>
-    );
-  }
+  const number = useCallback(
+    (side: Selection["side"], n: number | null) => {
+      const count = n === null ? 0 : counts[side].get(n) || 0;
+      return n === null ? (
+        <span className="line-number" />
+      ) : (
+        <button
+          type="button"
+          className="line-number"
+          data-gutter-side={side}
+          value={n}
+          tabIndex={-1}
+          title={`Select ${side} line ${n}. Shift-click to select a range.`}
+          aria-label={`Select ${side} line ${n}`}
+          aria-description={count ? `${count} ${count === 1 ? "comment" : "comments"}` : undefined}
+          aria-pressed={
+            selection?.side === side &&
+            n >= Math.min(selection.start, selection.end) &&
+            n <= Math.max(selection.start, selection.end)
+          }
+          onClick={({ shiftKey }) => select(side, n, n, shiftKey)}
+        >
+          {n}
+          {count > 0 && (
+            <span className="line-comment-count" aria-hidden="true">
+              {" "}
+              •
+            </span>
+          )}
+        </button>
+      );
+    },
+    [counts, selection, select],
+  );
   const { matches, truncated } = useMemo(
     () => findMatches(lines, query),
     [lines, query],
   );
   const [matchIndex, setMatchIndex] = useState(0);
-  const marks = useMemo(
-    () => highlightWindow(matches, matchIndex),
-    [matches, matchIndex],
-  );
-  function code(line: DiffLine, index: number) {
-    if (query) {
-      const hits = marks.get(index);
-      if (!hits) return line.text;
-      const pieces = [];
-      let from = 0;
-      for (const hit of hits) {
-        const found = hit.column;
-        pieces.push(
-          line.text.slice(from, found),
-          <mark
-            key={found}
-            data-search-match={`${index}:${found}`}
-            aria-current={hit === matches[matchIndex] || undefined}
-          >
-            {line.text.slice(found, found + query.length)}
-          </mark>,
-        );
-        from = found + query.length;
+  const windowStart = matchIndex - (matchIndex % HIGHLIGHT_WINDOW);
+  const code = useMemo(() => {
+    if (hideSection) return [];
+    const marks = highlightWindow(matches, windowStart);
+    return rendered.map((line, row) => {
+      const index = diffPage + row;
+      if (query) {
+        const hits = marks.get(index);
+        if (!hits) return line.text;
+        const pieces = [];
+        let from = 0;
+        for (const hit of hits) {
+          const found = hit.column;
+          pieces.push(
+            line.text.slice(from, found),
+            <SearchHit key={found} hit={hit} text={line.text.slice(found, found + query.length)} />,
+          );
+          from = found + query.length;
+        }
+        pieces.push(line.text.slice(from));
+        return pieces;
       }
-      pieces.push(line.text.slice(from));
-      return pieces;
-    }
-    const span = display.words ? spans[index] : undefined;
-    const tokens = highlighted[index - diffPage] || [{ text: line.text }];
-    // Word ranges are line-relative and may cross several syntax tokens.
-    let offset = 0;
-    return tokens.map(({ text, className }, i) => {
-      const start = span ? Math.max(0, span[0] - offset) : 0;
-      const end = span ? Math.min(text.length, span[1] - offset) : 0;
-      offset += text.length;
-      return (
-        <span className={className} key={i}>
-          {start < end ? (
-            <>
-              {text.slice(0, start)}
-              <mark className="word-change">{text.slice(start, end)}</mark>
-              {text.slice(end)}
-            </>
-          ) : (
-            text
-          )}
-        </span>
-      );
+      const span = spans?.[index];
+      const tokens = highlighted[row] || [{ text: line.text }];
+      // Word ranges are line-relative and may cross several syntax tokens.
+      let offset = 0;
+      return tokens.map(({ text, className }, i) => {
+        const start = span ? Math.max(0, span[0] - offset) : 0;
+        const end = span ? Math.min(text.length, span[1] - offset) : 0;
+        offset += text.length;
+        return (
+          <span className={className} key={i}>
+            {start < end ? (
+              <>
+                {text.slice(0, start)}
+                <mark className="word-change">{text.slice(start, end)}</mark>
+                {text.slice(end)}
+              </>
+            ) : (
+              text
+            )}
+          </span>
+        );
+      });
     });
-  }
-  const hideSection = useMemo(
-    () => display.whitespace && whitespaceOnly(base),
-    [display.whitespace, base],
-  );
+  }, [rendered, matches, windowStart, diffPage, query, hideSection, spans, highlighted]);
   const first = lines[0],
     last = lines.at(-1);
   const canExpandAbove =
@@ -589,32 +636,64 @@ export function DiffText({
   const canExpandBelow =
     section.fileId && last?.old != null && last.new != null && !last.noNewline;
   const split = display.split && !narrow;
-  const rows: {
-    before?: { line: DiffLine; index: number };
-    after?: { line: DiffLine; index: number };
-  }[] = [];
-  for (let i = diffPage; i < Math.min(lines.length, diffPage + 500); i++) {
-    const line = lines[i];
-    if (line.type === "context") {
-      rows.push({ before: { line, index: i }, after: { line, index: i } });
-      continue;
-    }
-    const removed: { line: DiffLine; index: number }[] = [],
-      added: { line: DiffLine; index: number }[] = [];
-    while (
-      i < Math.min(lines.length, diffPage + 500) &&
-      lines[i].type !== "context"
-    ) {
-      (lines[i].type === "remove" ? removed : added).push({
-        line: lines[i],
-        index: i,
+  const rows = useMemo(() => {
+    if (hideSection) return null;
+    if (!split)
+      return rendered.map((line, i) => {
+        const { label, sign, side } = markers[line.type];
+        return (
+          <div
+            className={`diff-line ${line.type}`}
+            key={`${line.old}:${line.new}:${i + diffPage}`}
+            data-line={line.new ?? line.old}
+            data-before={line.old}
+            data-after={line.new}
+          >
+            {number("before", line.old)}
+            {number("after", line.new)}
+            <span className="diff-marker" role="img" aria-label={label}>
+              {sign}
+            </span>
+            {sourceLine(code[i], line.noNewline, side)}
+          </div>
+        );
       });
-      i++;
-    }
-    i--;
-    for (let k = 0; k < Math.max(removed.length, added.length); k++)
-      rows.push({ before: removed[k], after: added[k] });
-  }
+
+    // Zip each edit in source order. Context starts a fresh pair of columns.
+    const pairs: Partial<Record<Selection["side"], number>>[] = [];
+    let before = 0,
+      after = 0;
+    rendered.forEach(({ type }, i) => {
+      if (type === "context") before = after = pairs.push({ before: i, after: i });
+      else if (type === "remove") (pairs[before++] ??= {}).before = i;
+      else (pairs[after++] ??= {}).after = i;
+    });
+    return pairs.map((pair, row) => (
+      <div className="split-row" key={row}>
+        {(["before", "after"] as const).map((side) => {
+          const i = pair[side];
+          const line = i === undefined ? undefined : rendered[i];
+          return (
+            <div
+              key={side}
+              className={`split-cell ${line?.type || ""}`}
+              data-split-side={side}
+              data-before={side === "before" ? line?.old : undefined}
+              data-after={side === "after" ? line?.new : undefined}
+              onScroll={syncScroll}
+            >
+              {line && (
+                <>
+                  {number(side, side === "before" ? line.old : line.new)}
+                  {sourceLine(code[i!], line.noNewline, side)}
+                </>
+              )}
+            </div>
+          );
+        })}
+      </div>
+    ));
+  }, [rendered, code, number, diffPage, split, hideSection]);
   function jumpMatch(delta: number) {
     if (!matches.length) return;
     const index = (matchIndex + delta + matches.length) % matches.length;
@@ -625,13 +704,11 @@ export function DiffText({
     setMatchIndex(0);
     if (matches[0]) setDiffPage(Math.floor(matches[0].row / 500) * 500);
   }, [matches]);
+  // Reveal the first copy of a split hit after App restores the section scroll.
   useEffect(() => {
-    const match = matches[matchIndex];
-    if (match)
-      root.current
-        ?.querySelector(`[data-search-match="${match.row}:${match.column}"]`)
-        ?.scrollIntoView?.({ block: "center" });
-  }, [matchIndex, diffPage, matches]);
+    if (matches[matchIndex])
+      root.current?.querySelector("mark[aria-current]")?.scrollIntoView?.({ block: "center" });
+  }, [matches, matchIndex, diffPage]);
   return (
     <div
       ref={root}
@@ -707,134 +784,24 @@ export function DiffText({
           </Button>
         </p>
       )}
-      {canExpandAbove && (
-        <Button
-          variant="unstyled"
-          className="context-expand"
-          disabled={loading}
-          onClick={() => void context("above")}
-        >
-          <Icon name="up" />
-          Show 20 lines above
-        </Button>
-      )}
+      {canExpandAbove && expandButton("above")}
       {hideSection ? (
         <p className="plan-notice">
           This section contains whitespace-only changes.
         </p>
-      ) : split ? (
-        <div
-          className="split-code"
-          {...gutter.region}
-          role="region"
-          aria-label={`${section.path} code diff`}
-          tabIndex={0}
-        >
-          {rows.map((row, index) => (
-            <div className="split-row" key={index}>
-              {(["before", "after"] as const).map((side) => {
-                const cell = row[side];
-                return (
-                  <div
-                    key={side}
-                    className={`split-cell ${cell?.line.type || ""}`}
-                    data-split-side={side}
-                    data-before={side === "before" ? cell?.line.old : undefined}
-                    data-after={side === "after" ? cell?.line.new : undefined}
-                    onScroll={(event) => {
-                      const position = event.currentTarget.scrollLeft;
-                      root.current
-                        ?.querySelectorAll<HTMLElement>(
-                          `[data-split-side="${side}"]`,
-                        )
-                        .forEach((element) => {
-                          if (Math.abs(element.scrollLeft - position) > 1)
-                            element.scrollLeft = position;
-                        });
-                    }}
-                  >
-                    {cell && (
-                      <>
-                        {number(
-                          side,
-                          side === "before" ? cell.line.old : cell.line.new,
-                        )}
-                        {sourceLine(
-                          code(cell.line, cell.index),
-                          cell.line.noNewline,
-                          side,
-                        )}
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          ))}
-        </div>
       ) : (
         <div
-          className="diff-code"
+          className={split ? "split-code" : "diff-code"}
           {...gutter.region}
           role="region"
           aria-label={`${section.path} code diff`}
           tabIndex={0}
         >
-          {rendered.map((line, offset) => {
-            const index = offset + diffPage;
-            return (
-              <div
-                className={`diff-line ${line.type}`}
-                key={`${line.old}:${line.new}:${index}`}
-                data-line={line.new ?? line.old}
-                data-before={line.old}
-                data-after={line.new}
-              >
-                {number("before", line.old)}
-                {number("after", line.new)}
-                <span
-                  className="diff-marker"
-                  role="img"
-                  aria-label={
-                    line.type === "add"
-                      ? "Added"
-                      : line.type === "remove"
-                        ? "Removed"
-                        : "Unchanged"
-                  }
-                >
-                  {line.type === "add"
-                    ? "+"
-                    : line.type === "remove"
-                      ? "−"
-                      : ""}
-                </span>
-                {sourceLine(
-                  code(line, index),
-                  line.noNewline,
-                  line.type === "context"
-                    ? "both"
-                    : line.type === "remove"
-                      ? "before"
-                      : "after",
-                )}
-              </div>
-            );
-          })}
+          <CurrentMatch value={matches[matchIndex]}>{rows}</CurrentMatch>
         </div>
       )}
       {!full && selectionTools}
-      {canExpandBelow && (
-        <Button
-          variant="unstyled"
-          className="context-expand"
-          disabled={loading}
-          onClick={() => void context("below")}
-        >
-          <Icon name="down" />
-          Show 20 lines below
-        </Button>
-      )}
+      {canExpandBelow && expandButton("below")}
       <span role="status" className="field-hint">
         {message}
       </span>
