@@ -1,39 +1,33 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import {
-  chmod,
-  mkdtemp,
-  realpath,
-  rm,
-  symlink,
-  writeFile,
-} from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { chmod, mkdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { git, testRepository } from "./fixtures.js";
 import { readRepository, sourceSignature } from "../server/git.js";
 import { matchSections, ReviewStore } from "../server/review-store.js";
 import { WorkspaceStore } from "../server/workspace.js";
 import { cycleRoute } from "../server/cycle-api.js";
 
 async function fixture(t, original = "a\n") {
-  const root = await realpath(
-    await mkdtemp(join(tmpdir(), "ordiff-fidelity-")),
-  );
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const git = (...args) =>
-    execFileSync("git", ["-C", root, ...args], { encoding: "utf8" }).trim();
-  git("init", "-q");
-  git("config", "user.email", "test@example.invalid");
-  git("config", "user.name", "Ordiff Test");
-  git("config", "commit.gpgsign", "false");
-  git("config", "core.filemode", "true");
+  const root = await testRepository(t);
+  git(root, "config", "core.filemode", "true");
   const path = join(root, "code.md");
   await writeFile(path, original);
   await writeFile(join(root, "target.sh"), "do not read through a link\n");
-  git("add", ".");
-  git("commit", "-qm", "base");
-  return { root, path, git };
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "base");
+  return { root, path };
+}
+
+async function readWithGitEnv(root, key, value) {
+  const previous = process.env[key];
+  process.env[key] = value;
+  try {
+    return await readRepository(root);
+  } finally {
+    if (previous === undefined) delete process.env[key];
+    else process.env[key] = previous;
+  }
 }
 
 function assertModified(previous, current) {
@@ -46,12 +40,59 @@ function assertModified(previous, current) {
   });
 }
 
+test("a multi-file capture reads Git in batches and preserves literal paths and blob boundaries", async (t) => {
+  const root = await testRepository(t);
+  const paths = Array.from({ length: 24 }, (_, i) => `[x]\tname\n${i}.ts`);
+  for (const path of paths) await writeFile(join(root, path), `old ${path}`);
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "many files");
+  const prefix = "new\rdiff --git nested\u2028diff --git another ";
+  for (const path of paths) await writeFile(join(root, path), `${prefix}${path}\n`);
+  const trace = join(root, ".git", "capture.trace");
+  const snapshot = await readWithGitEnv(root, "GIT_TRACE", trace);
+  assert.deepEqual(snapshot.files.map((file) => file.path), paths.sort());
+  for (const [i, file] of snapshot.files.entries()) {
+    assert.equal(file.beforeText, `old ${file.path}`);
+    assert.equal(file.afterText, `${prefix}${file.path}\n`);
+    assert.equal(snapshot.sections[i].fileId, file.id);
+    assert.equal(snapshot.sections[i].lines.at(-1).text, file.path.split("\n")[1]);
+  }
+  const calls = (await readFile(trace, "utf8")).match(/built-in: git /g);
+  assert.ok(calls.length < paths.length, `${calls.length} Git invocations for ${paths.length} files`);
+});
+
+test("new text files respect Git's global binary diff attributes", async (t) => {
+  const { root } = await fixture(t);
+  const config = join(root, ".git", "test.config");
+  const attributes = join(root, ".git", "attributes");
+  await writeFile(attributes, "*.opaque -diff\n");
+  await writeFile(config, `[core]\nattributesFile = "${attributes}"\n`);
+  await writeFile(join(root, "new.opaque"), "looks like plain text\n");
+  const { sections } = await readWithGitEnv(root, "GIT_CONFIG_GLOBAL", config);
+  assert.equal(sections[0].symbol, "Binary file changed");
+});
+
+test("replacing a tracked directory with a file captures its deleted children", async (t) => {
+  const root = await testRepository(t);
+  const dir = join(root, "item");
+  await mkdir(dir);
+  await writeFile(join(dir, "old"), "old\n");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "directory");
+  await rm(dir, { recursive: true });
+  await writeFile(dir, "new\n");
+  const { sections } = await readRepository(root);
+  assert.deepEqual(
+    sections.map(({ path, lines }) => [path, lines[0].type, lines[0].text]),
+    [["item", "add", "new"], ["item/old", "remove", "old"]],
+  );
+});
+
 test("chmod on an existing edit invalidates its hunk and reviewed pass", async (t) => {
   const { root, path } = await fixture(t);
   await writeFile(path, "b\n");
   const store = new WorkspaceStore();
-  await store.connect(root);
-  const first = store.snapshot();
+  const first = await store.connect(root);
   await store.cycleAction("decision", {
     passId: first.cycle.pass.id,
     sectionId: first.sections[0].id,
@@ -61,8 +102,7 @@ test("chmod on an existing edit invalidates its hunk and reviewed pass", async (
   const signature = await sourceSignature(first);
   await chmod(path, 0o755);
   assert.notEqual(await sourceSignature(first), signature);
-  await store.refresh();
-  const next = store.snapshot();
+  const next = await store.refresh();
   assertModified(first, next);
   assert.notEqual(next.cycle.pass.id, first.cycle.pass.id);
   assert.deepEqual(next.cycle.pass.decisions, {});
@@ -80,13 +120,13 @@ test("chmod on an existing edit invalidates its hunk and reviewed pass", async (
 });
 
 test("the index controls executable mode when Git ignores filesystem permissions", async (t) => {
-  const { root, git, path } = await fixture(t);
-  git("config", "core.filemode", "false");
+  const { root, path } = await fixture(t);
+  git(root, "config", "core.filemode", "false");
   await writeFile(path, "b\n");
-  git("add", "code.md");
+  git(root, "add", "code.md");
   const before = await readRepository(root);
   const signature = await sourceSignature(before);
-  git("add", "--chmod=+x", "code.md");
+  git(root, "add", "--chmod=+x", "code.md");
   assert.notEqual(await sourceSignature(before), signature);
   const after = await readRepository(root);
   assertModified(before, after);
@@ -119,11 +159,11 @@ test("even identical bytes show the new link target in the same hunk as the old 
 });
 
 test("a binary replacing a link stays modified when only its bytes change", async (t) => {
-  const { root, path, git } = await fixture(t);
+  const { root, path } = await fixture(t);
   await rm(path);
   await symlink("target.sh", path);
-  git("add", ".");
-  git("commit", "-qm", "link");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "link");
   await rm(path);
   await writeFile(path, Buffer.from([0, 1]));
   const original = await readRepository(root);
@@ -134,12 +174,14 @@ test("a binary replacing a link stays modified when only its bytes change", asyn
 });
 
 test("switching a regular file to a symbolic link compares its literal target in working and committed snapshots", async (t) => {
-  const { root, path, git } = await fixture(t);
+  const { root, path } = await fixture(t);
+  // Git's numstat calls the entire type change binary even though the link is text.
+  await writeFile(join(root, ".git/info/attributes"), "code.md -diff\n");
   await rm(path);
   await symlink("target.sh", path);
   const working = await readRepository(root);
-  git("add", ".");
-  git("commit", "-qm", "link");
+  git(root, "add", ".");
+  git(root, "commit", "-qm", "link");
   await rm(path);
   await writeFile(path, "other working contents\n");
   const committed = await readRepository(root, {
@@ -170,6 +212,10 @@ test("switching a regular file to a symbolic link compares its literal target in
   }
   const reversed = await readRepository(root);
   assert.equal(reversed.files[0].beforeText, "target.sh");
+  assert.deepEqual(
+    reversed.sections[0].lines.map((line) => line.text),
+    ["target.sh", "other working contents"],
+  );
   assert.deepEqual(reversed.sections[0].modes, {
     before: "120000",
     after: "100644",
@@ -221,8 +267,7 @@ test("a missing old terminator never advances new line numbers or becomes a comm
   const { root, path } = await fixture(t, "a");
   await writeFile(path, "a\nb\n");
   const store = new WorkspaceStore();
-  await store.connect(root);
-  const { files, sections, version } = store.snapshot();
+  const { files, sections, version } = await store.connect(root);
   assert.deepEqual(
     sections[0].lines.map((l) => [l.old, l.new, !!l.noNewline]),
     [
@@ -253,8 +298,7 @@ test("full text and unchanged diff context preserve the missing terminator on bo
   const { root, path } = await fixture(t, "a\nlast");
   await writeFile(path, "b\nlast");
   const store = new WorkspaceStore();
-  await store.connect(root);
-  const { files, sections, version } = store.snapshot();
+  const { files, sections, version } = await store.connect(root);
   const line = sections[0].lines.at(-1);
   assert.deepEqual(
     [line.type, line.old, line.new, line.noNewline],
@@ -278,30 +322,13 @@ test("full text and unchanged diff context preserve the missing terminator on bo
 test("reopening a legacy pass recovers missing terminators from retained source without changing its anchors", async (t) => {
   const { root, path } = await fixture(t);
   const stateFile = join(root, ".git", "workspace.json");
-  // v0.4 kept full source but did not flag the missing newline on the hunk.
-  const old = {
-    version: "legacy",
-    repo: { path: root, name: "fixture" },
-    files: [
-      {
-        id: "code",
-        path: "code.md",
-        after: { size: 1, hash: "b" },
-        afterText: "b",
-      },
-    ],
-    sections: [
-      {
-        id: "old-anchor",
-        fileId: "code",
-        path: "code.md",
-        lines: [
-          { old: 1, new: null, type: "remove", text: "a" },
-          { old: null, new: 1, type: "add", text: "b" },
-        ],
-      },
-    ],
-  };
+  await writeFile(path, "b");
+  const old = await readRepository(root);
+  // v0.4 retained source but omitted file modes and the missing-newline marker.
+  delete old.files[0].before.mode;
+  delete old.files[0].after.mode;
+  delete old.sections[0].lines[1].noNewline;
+  old.sections[0].id = "old-anchor";
   await new ReviewStore(stateFile).capture(old, true);
   const reopened = new ReviewStore(stateFile);
   await reopened.load(root);

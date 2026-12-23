@@ -8,12 +8,12 @@ import {
   basename,
   dirname,
 } from "node:path";
-import { runFile } from "./processes.js";
+import { runGit } from "./processes.js";
 import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 
 export const MAX_FILE_BYTES = 25 * 1024 * 1024;
-const exec = runFile;
+const blobOptions = { encoding: "buffer", maxBuffer: MAX_FILE_BYTES + 1024 };
 const digest = (value) =>
   createHash("sha256").update(value).digest("hex").slice(0, 24);
 export class FileError extends Error {
@@ -63,16 +63,6 @@ export function fileFormat(path) {
   ];
   return { kind, mimeType };
 }
-async function git(root, args, encoding = "utf8") {
-  return (
-    await exec("git", ["--no-pager", "-C", root, ...args], {
-      encoding,
-      maxBuffer: MAX_FILE_BYTES + 1024,
-      timeout: 15000,
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-    })
-  ).stdout;
-}
 async function checkedPath(root, path, captureLink = false) {
   const filename = resolve(root, path);
   const within = relative(root, filename);
@@ -90,7 +80,7 @@ async function checkedPath(root, path, captureLink = false) {
     try {
       stat = await lstat(current);
     } catch (error) {
-      if (error.code === "ENOENT")
+      if (error.code === "ENOENT" || error.code === "ENOTDIR")
         throw new FileError(
           404,
           "This file is no longer in the working tree. Refresh the diff.",
@@ -166,20 +156,37 @@ export async function workingFile(
     await handle.close();
   }
 }
+export function* batches(items, size, limit) {
+  let start = 0, total = 0;
+  for (const [i, item] of items.entries()) {
+    const bytes = size(item);
+    if (i > start && total + bytes > limit) {
+      yield items.slice(start, i);
+      start = i;
+      total = 0;
+    }
+    total += bytes;
+  }
+  if (start < items.length) yield items.slice(start);
+}
+export async function originalRevisions(root, paths, head) {
+  const revisions = new Map();
+  if (!head) return revisions;
+  // Keep the command line well below ARG_MAX even with long, nested paths.
+  const args = paths.map((path) => `:(literal)${path}`);
+  for (const group of batches(args, (arg) => Buffer.byteLength(arg) + 1, 64 * 1024)) {
+    const tree = await runGit(root, ["ls-tree", "-l", "-z", head, "--", ...group]);
+    for (const row of tree.split("\0")) {
+      const match = /^(100644|100755|120000) blob ([a-f0-9]+)\s+(\d+)\t(.*)$/s.exec(row);
+      if (!match) continue;
+      const [, mode, hash, size, path] = match;
+      revisions.set(path, { size: Number(size), hash, mode });
+    }
+  }
+  return revisions;
+}
 export async function originalRevision(root, path, head) {
-  if (!head) return null;
-  const row = await git(root, [
-    "ls-tree",
-    "-l",
-    "-z",
-    head,
-    "--",
-    `:(literal)${path}`,
-  ]);
-  const match = /^(100644|100755|120000) blob ([a-f0-9]+)\s+(\d+)\t/.exec(row);
-  return match
-    ? { size: Number(match[3]), hash: match[2], mode: match[1] }
-    : null;
+  return (await originalRevisions(root, [path], head)).get(path) ?? null;
 }
 export function describeFile({ path, before, after }, head, afterCommit) {
   if (before?.mode === "120000" || after?.mode === "120000") return null;
@@ -217,11 +224,7 @@ export async function readPreviewFile(snapshot, sectionId, version, side) {
   ];
   if (typeof captured === "string") bytes = Buffer.from(captured);
   else if (side === "before" || section.file.afterCommit)
-    bytes = await git(
-      snapshot.repo.path,
-      ["cat-file", "blob", revision.hash],
-      "buffer",
-    );
+    bytes = await runGit(snapshot.repo.path, ["cat-file", "blob", revision.hash], blobOptions);
   else {
     const current = await workingFile(snapshot.repo.path, section.path);
     if (!current.bytes || current.revision.hash !== revision.hash)
@@ -315,11 +318,7 @@ export async function readMarkdownImage(
     throw new FileError(413, "This image is too large to preview.");
   let bytes;
   if (side === "before" || source.afterCommit)
-    bytes = await git(
-      snapshot.repo.path,
-      ["cat-file", "blob", original.hash],
-      "buffer",
-    );
+    bytes = await runGit(snapshot.repo.path, ["cat-file", "blob", original.hash], blobOptions);
   else {
     const current = await workingFile(snapshot.repo.path, path);
     bytes = current.bytes;
