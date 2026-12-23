@@ -4,7 +4,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -12,6 +12,15 @@ import { fileURLToPath } from 'node:url';
 
 const contents = fileURLToPath(new URL('../src-tauri/target/release/bundle/macos/Ordiff.app/Contents', import.meta.url));
 const runtime = join(contents, 'Resources/runtime');
+
+test('desktop JavaScript fits half the 0.5.0 runtime budget', async t => {
+  const files = await readdir(runtime, { recursive: true });
+  const scripts = files.filter(file => /\.[cm]?js$/.test(file));
+  const sizes = await Promise.all(scripts.map(file => stat(join(runtime, file))));
+  const bytes = sizes.reduce((sum, file) => sum + file.size, 0);
+  t.diagnostic(`Packaged JavaScript: ${bytes} bytes in ${scripts.length} files`);
+  assert.ok(bytes <= 11_635_038 / 2, 'Desktop JavaScript exceeds half the 0.5.0 size');
+});
 
 async function runBackend(root, state, run) {
   const started = performance.now();
