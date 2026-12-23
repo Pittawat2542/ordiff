@@ -8,31 +8,26 @@ import {
 import { beforeEach, expect, test, vi } from "vitest";
 import { App } from "../../src/App";
 import type { Workspace } from "../../src/types";
-import { emitRevision } from "./setup";
+import { emitRevision, emptyCycle, serve } from "./setup";
+import { sample, serveWelcome } from "./sample";
 import { webcrypto } from "node:crypto";
 
-beforeEach(() => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      async () =>
-        new Response(JSON.stringify({ revision: 0, workspace: null }), {
-          headers: { "content-type": "application/json" },
-        }),
-    ),
-  );
-});
-async function sample() {
-  const view = render(<App />);
-  fireEvent.click(
-    await screen.findByRole("button", { name: /Try the sample review/ }),
-  );
-  await screen.findByRole("region", { name: /code diff$/ });
-  return view;
-}
+beforeEach(serveWelcome);
+
 function builder() {
   fireEvent.click(screen.getAllByRole("button", { name: "Build prompt" })[0]);
   return screen.getByRole("dialog", { name: "Build your next prompt" });
+}
+
+function promptPreview(dialog: HTMLElement) {
+  return within(dialog).getByRole<HTMLTextAreaElement>("textbox", { name: "Prompt preview" });
+}
+
+async function openSavedBuilder(workspace?: Workspace) {
+  if (workspace) serve(workspace);
+  render(<App />);
+  await screen.findByRole("button", { name: "Add file comment" });
+  return within(builder());
 }
 
 test("a new file comment is visible and ready to type under a resolved filter", async () => {
@@ -92,7 +87,7 @@ test("an empty builder starts in general instructions without file controls", as
   expect(preview.value).toContain("Check error handling.");
 });
 
-test("the preview summary counts only comments included in the export", async () => {
+test("the preview and summary exclude resolved comments until selected", async () => {
   await sample();
   fireEvent.click(screen.getByRole("button", { name: "Add file comment" }));
   fireEvent.change(screen.getByRole("textbox", { name: "Comment text" }), {
@@ -106,10 +101,13 @@ test("the preview summary counts only comments included in the export", async ()
   const output = within(
     dialog.getByRole("region", { name: "Generated prompt" }),
   );
+  const preview = dialog.getByRole<HTMLTextAreaElement>("textbox", { name: "Prompt preview" });
+  expect(preview.value).not.toContain("Add a test.");
   expect(output.queryByText(/1 file/)).toBeNull();
   fireEvent.click(
     dialog.getByRole("checkbox", { name: "Include resolved feedback" }),
   );
+  expect(preview.value).toContain("Add a test.");
   expect(output.getByText("1 comment · 1 file")).toBeVisible();
   expect(dialog.getByRole("button", { name: "Copy prompt" })).toBeEnabled();
 });
@@ -139,26 +137,16 @@ test("comments autosave, remain separate from review progress, and export in sel
   });
   fireEvent.click(screen.getByRole("button", { name: "Close feedback" }));
   const dialog = builder();
-  const preview = within(dialog).getByRole("textbox", {
-    name: "Prompt preview",
-  });
-  expect((preview as HTMLTextAreaElement).value).toContain(
-    "Keep the public contract.",
-  );
-  expect((preview as HTMLTextAreaElement).value).toContain(
-    "Improve the error label.",
-  );
+  const preview = promptPreview(dialog);
+  expect(preview.value).toContain("Keep the public contract.");
+  expect(preview.value).toContain("Improve the error label.");
   fireEvent.click(
     within(dialog).getByRole("checkbox", {
       name: /Include pipeline\/serialize.ts/,
     }),
   );
-  expect((preview as HTMLTextAreaElement).value).not.toContain(
-    "Keep the public contract.",
-  );
-  expect((preview as HTMLTextAreaElement).value).toContain(
-    "Improve the error label.",
-  );
+  expect(preview.value).not.toContain("Keep the public contract.");
+  expect(preview.value).toContain("Improve the error label.");
   fireEvent.click(within(dialog).getByRole("button", { name: "Copy prompt" }));
   await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
   expect(writeText.mock.calls[0][0]).not.toContain("Keep the public contract.");
@@ -213,9 +201,7 @@ test("general-only prompts, clipboard recovery, and successive copies preserve t
   fireEvent.click(
     within(dialog).getByRole("button", { name: "Select prompt text" }),
   );
-  const preview = within(dialog).getByRole("textbox", {
-    name: "Prompt preview",
-  }) as HTMLTextAreaElement;
+  const preview = promptPreview(dialog);
   expect(preview.selectionEnd).toBe(preview.value.length);
   fireEvent.click(within(dialog).getByRole("button", { name: "Copy prompt" }));
   await waitFor(() =>
@@ -247,13 +233,7 @@ test("feedback and legacy imports survive reopening and deletion does not reimpo
   );
   const view = await sample();
   let dialog = builder();
-  expect(
-    (
-      within(dialog).getByRole("textbox", {
-        name: "Prompt preview",
-      }) as HTMLTextAreaElement
-    ).value,
-  ).toContain("Saved legacy feedback.");
+  expect(promptPreview(dialog).value).toContain("Saved legacy feedback.");
   fireEvent.click(within(dialog).getByText("Edit feedback"));
   fireEvent.click(
     within(dialog).getByRole("button", { name: "Delete comment" }),
@@ -292,44 +272,14 @@ const repo: Workspace = {
     { id: "second", path: "other.ts", role: "Code", lines: [] },
   ],
 };
-function serve(workspace: Workspace) {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      async () =>
-        new Response(JSON.stringify({ revision: 1, workspace }), {
-          headers: { "content-type": "application/json" },
-        }),
-    ),
-  );
-}
-
 function savedReview(): Workspace {
   return {
     ...repo,
     repositoryId: "project",
     comparisonId: "working",
     cycle: {
-      pass: {
-        id: "first",
-        snapshotId: repo.version,
-        previousPassId: null,
-        createdAt: "",
-        decisions: {},
-        checks: {},
-        planRevision: 0,
-        groups: [],
-        planHistory: [],
-      },
+      ...emptyCycle(repo.version, "first"),
       feedback: { general: "Check error handling.", comments: [], revision: 1 },
-      latestSnapshotId: repo.version,
-      history: [],
-      proposals: [],
-      batches: [],
-      reports: [],
-      changes: { matches: {}, removed: [] },
-      previousDecisions: {},
-      storage: { bytes: 0, snapshots: 1 },
     },
   };
 }
@@ -357,9 +307,7 @@ test("skipped legacy drafts remain readable and the import is not marked complet
       result: { imported: false, skipped: 1 },
     }),
   );
-  render(<App />);
-  await screen.findByRole("button", { name: "Add file comment" });
-  const dialog = within(builder());
+  const dialog = await openSavedBuilder();
   fireEvent.click(await dialog.findByText(/Show original drafts/));
   const draft = dialog.getByRole<HTMLTextAreaElement>("textbox", {
     name: "Original drafts",
@@ -389,10 +337,7 @@ test("a previously skipped oversized draft is recoverable without reimporting de
       ],
     }),
   );
-  serve(workspace);
-  render(<App />);
-  await screen.findByRole("button", { name: "Add file comment" });
-  const dialog = within(builder());
+  const dialog = await openSavedBuilder(workspace);
   fireEvent.click(await dialog.findByText(/Show original drafts/));
   expect(
     dialog.getByRole<HTMLTextAreaElement>("textbox", {
@@ -419,10 +364,7 @@ test("unmatched historical notes remain recoverable alongside a newer feedback r
       notes: { removed: "Preserve my original note" },
     }),
   );
-  serve(workspace);
-  render(<App />);
-  await screen.findByRole("button", { name: "Add file comment" });
-  const dialog = within(builder());
+  const dialog = await openSavedBuilder(workspace);
   fireEvent.click(await dialog.findByText(/Show original drafts/));
   expect(
     dialog.getByRole<HTMLTextAreaElement>("textbox", {
@@ -437,10 +379,7 @@ test("an overlength imported comment remains readable with explicit guidance for
   workspace.cycle!.feedback.comments = [
     { id: "old", text, path: "run.ts", intent: "note", revision: 1 },
   ];
-  serve(workspace);
-  render(<App />);
-  await screen.findByRole("button", { name: "Add file comment" });
-  const dialog = within(builder());
+  const dialog = await openSavedBuilder(workspace);
   fireEvent.click(dialog.getByText("Edit feedback"));
   const editor = dialog.getByRole("textbox", { name: "Comment text" });
   expect(editor).toHaveValue(text);
@@ -463,9 +402,7 @@ test("a published batch has a separate copyable agent instruction", async () => 
       result: { id: "saved-batch" },
     });
   });
-  render(<App />);
-  await screen.findByRole("button", { name: "Add file comment" });
-  const dialog = within(builder());
+  const dialog = await openSavedBuilder();
   fireEvent.click(dialog.getByRole("button", { name: "Publish to MCP" }));
   const instruction = await dialog.findByRole<HTMLTextAreaElement>("textbox", {
     name: "Agent handoff instruction",
@@ -492,10 +429,7 @@ test("reopening the builder restores only published instructions, including earl
     publication,
     { ...publication, id: "revoked-batch", status: "revoked" },
   ];
-  serve(workspace);
-  render(<App />);
-  await screen.findByRole("button", { name: "Add file comment" });
-  const dialog = within(builder());
+  const dialog = await openSavedBuilder(workspace);
   const instruction = dialog.getByRole<HTMLTextAreaElement>("textbox", {
     name: "Agent handoff instruction",
   });
@@ -524,9 +458,7 @@ test("a stale approval requires refreshing the preview and explicitly publishing
     workspace.cycle!.batches = [publication];
     return Response.json({ workspace, revision: 3, result: publication });
   });
-  render(<App />);
-  await screen.findByRole("button", { name: "Add file comment" });
-  const dialog = within(builder());
+  const dialog = await openSavedBuilder();
   const publish = dialog.getByRole("button", { name: "Publish to MCP" });
   fireEvent.click(publish);
   const refresh = await dialog.findByRole("button", {
@@ -567,9 +499,7 @@ test("live changes to selected feedback require rechecking while unrelated edits
     }
     return Response.json({ workspace, revision });
   });
-  render(<App />);
-  await screen.findByRole("button", { name: "Add file comment" });
-  const dialog = within(builder());
+  const dialog = await openSavedBuilder();
   const publish = dialog.getByRole("button", { name: "Publish to MCP" });
   const general = dialog.getByRole("textbox", { name: "General instructions" });
   fireEvent.change(general, { target: { value: "Local edit" } });
@@ -639,13 +569,7 @@ test("refresh keeps feedback, resets review progress, and requires explicit reas
   fireEvent.click(screen.getByRole("button", { name: "Refresh diff" }));
   await screen.findByText("No changes to review.");
   const dialog = builder();
-  expect(
-    (
-      within(dialog).getByRole("textbox", {
-        name: "Prompt preview",
-      }) as HTMLTextAreaElement
-    ).value,
-  ).toContain("no longer in the current diff");
+  expect(promptPreview(dialog).value).toContain("no longer in the current diff");
   fireEvent.click(within(dialog).getByText("Edit feedback"));
   fireEvent.click(
     within(dialog).getByRole("button", { name: "Make file comment" }),
@@ -687,11 +611,7 @@ test("new feedback is restored after reload and isolated between repositories", 
   render(<App />);
   await screen.findByRole("button", { name: "Add file comment" });
   dialog = builder();
-  const text = (
-    within(dialog).getByRole("textbox", {
-      name: "Prompt preview",
-    }) as HTMLTextAreaElement
-  ).value;
+  const text = promptPreview(dialog).value;
   expect(text).toContain("Keep this name.");
   expect(text).toContain("Run the unit tests.");
 });
@@ -751,13 +671,7 @@ test("resetting review progress preserves feedback for the next prompt", async (
     screen.getByRole("button", { name: /Review progress 0 \/ 1/ }),
   ).toBeInTheDocument();
   const dialog = builder();
-  expect(
-    (
-      within(dialog).getByRole("textbox", {
-        name: "Prompt preview",
-      }) as HTMLTextAreaElement
-    ).value,
-  ).toContain("Keep the new API.");
+  expect(promptPreview(dialog).value).toContain("Keep the new API.");
 });
 
 test("unavailable browser storage keeps feedback usable in the current session", async () => {
@@ -772,11 +686,5 @@ test("unavailable browser storage keeps feedback usable in the current session",
   expect(screen.getByText("Available for this session only")).toBeVisible();
   fireEvent.click(screen.getByRole("button", { name: "Close feedback" }));
   const dialog = builder();
-  expect(
-    (
-      within(dialog).getByRole("textbox", {
-        name: "Prompt preview",
-      }) as HTMLTextAreaElement
-    ).value,
-  ).toContain("Still available to copy.");
+  expect(promptPreview(dialog).value).toContain("Still available to copy.");
 });

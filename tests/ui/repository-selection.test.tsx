@@ -9,7 +9,8 @@ import {
 import { expect, test, vi } from "vitest";
 import { App } from "../../src/App";
 import type { Workspace } from "../../src/types";
-import { openRepositorySettings } from "./setup";
+import { emitRevision, json, openRepositorySettings, pendingResponse } from "./setup";
+import { config } from "./sample";
 
 const repo: Workspace = {
   version: "v1",
@@ -44,11 +45,6 @@ const recent = [
   { name: "current", path: "/repos/current" },
   { name: "other", path: "/projects/other" },
 ];
-const json = (data: unknown, status = 200) =>
-  new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json" },
-  });
 const listing = (
   path: string,
   directories: { name: string; path: string }[] = [],
@@ -261,14 +257,12 @@ test("browser browsing falls back home, navigates folders, shows hidden folders,
 });
 
 test("cancelling browsing ignores its pending response and retains the manual path", async () => {
-  let finish!: (response: Response) => void;
+  const { promise, release } = pendingResponse();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url) =>
       String(url).startsWith("/api/directories")
-        ? new Promise<Response>((resolve) => {
-            finish = resolve;
-          })
+        ? promise
         : json({
             revision: 0,
             workspace: null,
@@ -285,7 +279,7 @@ test("cancelling browsing ignores its pending response and retains the manual pa
   fireEvent.click(screen.getByRole("button", { name: "Browse folders" }));
   fireEvent.click(screen.getByRole("button", { name: "Back to repositories" }));
   await act(async () => {
-    finish(json(listing("/late")));
+    release(json(listing("/late")));
   });
   expect(screen.getByRole("textbox", { name: "Local repository" })).toHaveValue(
     "~/draft",
@@ -295,8 +289,8 @@ test("cancelling browsing ignores its pending response and retains the manual pa
   ).not.toBeInTheDocument();
 });
 
-test("an older workspace response cannot overwrite recent history from an explicit open", async () => {
-  let finish!: (response: Response) => void;
+test("a late workspace response supplies MCP config without replacing the opened repo or history", async () => {
+  const { promise, release } = pendingResponse();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url) =>
@@ -306,9 +300,7 @@ test("an older workspace response cannot overwrite recent history from an explic
             workspace: repo,
             recentRepositories: [recent[0]],
           })
-        : new Promise<Response>((resolve) => {
-            finish = resolve;
-          }),
+        : promise,
     ),
   );
   render(<App />);
@@ -318,10 +310,15 @@ test("an older workspace response cannot overwrite recent history from an explic
   fireEvent.click(screen.getByRole("button", { name: /Open repository/ }));
   await screen.findByRole("button", { name: "Switch repository: current" });
   await act(async () => {
-    finish(
-      json({ revision: 1, workspace: null, recentRepositories: [recent[1]] }),
+    release(
+      json({ revision: 1, workspace: null, mcpConfig: config, recentRepositories: [recent[1]] }),
     );
   });
+  expect(screen.getByRole("region", { name: "one.ts code diff" })).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Connect agent" }));
+  expect(screen.getByRole("textbox", { name: "MCP client configuration" }))
+    .toHaveValue(JSON.stringify(config, null, 2));
+  fireEvent.click(screen.getByRole("button", { name: "Close agent setup" }));
   fireEvent.click(
     screen.getByRole("button", { name: "Switch repository: current" }),
   );
@@ -437,16 +434,14 @@ test("reopening a dismissed chooser permits a fresh action while an old native p
 });
 
 test("repeated submission starts only one repository request", async () => {
-  let finish!: (response: Response) => void;
+  const { promise, release } = pendingResponse();
   let opens = 0;
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url) => {
       if (url === "/api/repository") {
         opens++;
-        return new Promise<Response>((resolve) => {
-          finish = resolve;
-        });
+        return promise;
       }
       return json({
         revision: 0,
@@ -463,7 +458,7 @@ test("repeated submission starts only one repository request", async () => {
   fireEvent.submit(form);
   expect(screen.getByRole("button", { name: "Opening…" })).toBeDisabled();
   await act(async () => {
-    finish(json({ revision: 1, workspace: repo, recentRepositories: recent }));
+    release(json({ revision: 1, workspace: repo, recentRepositories: recent }));
   });
   expect(
     screen.getByRole("region", { name: "one.ts code diff" }),
@@ -472,7 +467,7 @@ test("repeated submission starts only one repository request", async () => {
 });
 
 test("late folder navigation cannot replace a newer Home selection", async () => {
-  let finish!: (response: Response) => void;
+  const { promise, release } = pendingResponse();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (url) => {
@@ -480,10 +475,7 @@ test("late folder navigation cannot replace a newer Home selection", async () =>
         const path = new URL(String(url), "http://localhost").searchParams.get(
           "path",
         );
-        if (path === "/repos/slow")
-          return new Promise<Response>((resolve) => {
-            finish = resolve;
-          });
+        if (path === "/repos/slow") return promise;
         if (path === "/home/test") return json(listing("/home/test"));
         return json(listing("/repos", [{ name: "slow", path: "/repos/slow" }]));
       }
@@ -502,7 +494,7 @@ test("late folder navigation cannot replace a newer Home selection", async () =>
   fireEvent.click(screen.getByRole("button", { name: "Home" }));
   await screen.findByDisplayValue("/home/test");
   await act(async () => {
-    finish(json(listing("/repos/slow")));
+    release(json(listing("/repos/slow")));
   });
   expect(screen.getByRole("textbox", { name: "Folder path" })).toHaveValue(
     "/home/test",
@@ -573,7 +565,6 @@ test("keyboard switcher prioritizes incoming plans and supports filtering by bra
 });
 
 test("background delivery preserves the open hunk, scroll offset and comment through a round trip", async () => {
-  const { emitRevision } = await import("./setup");
   const second = {
     ...repo,
     repositoryId: "B",
