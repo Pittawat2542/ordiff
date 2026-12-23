@@ -37,35 +37,37 @@ const changedBinary: DiffSection = {
   },
 };
 
-test("changed binary files display both revisions with their own downloads", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(
-      async (url: string) =>
-        new Response(
-          new URL(url, "http://localhost").searchParams.get("side") === "before"
-            ? "Original report contents"
-            : "Updated report contents",
-        ),
-    ),
-  );
+async function compareReports(failFirst = false) {
+  let attempts = 0;
+  vi.stubGlobal("fetch", async (url: string) => {
+    const side = new URL(url, "http://localhost").searchParams.get("side");
+    if (side === "before" && failFirst && ++attempts === 1)
+      return Response.json({ error: "Original preview unavailable." }, { status: 409 });
+    return new Response(side === "before" ? "Original report contents" : "Updated report contents");
+  });
   render(<DiffView section={changedBinary} version="v1" />);
-  const original = await screen.findByRole("region", { name: "Original file" });
-  const changed = screen.getByRole("region", { name: "Working tree file" });
+  return {
+    original: within(await screen.findByRole("region", { name: "Original file" })),
+    changed: within(screen.getByRole("region", { name: "Working tree file" })),
+  };
+}
+
+test("changed binary files display both revisions with their own downloads", async () => {
+  const { original, changed } = await compareReports();
   expect(
-    await within(original).findByText("Original report contents"),
+    await original.findByText("Original report contents"),
   ).toBeVisible();
   expect(
-    await within(changed).findByText("Updated report contents"),
+    await changed.findByText("Updated report contents"),
   ).toBeVisible();
   expect(
-    within(original).queryByText("Updated report contents"),
+    original.queryByText("Updated report contents"),
   ).not.toBeInTheDocument();
   expect(
-    within(original).getByRole("link", { name: /Download/ }),
+    original.getByRole("link", { name: /Download/ }),
   ).toHaveAttribute("href", expect.stringContaining("side=before"));
   expect(
-    within(changed).getByRole("link", { name: /Download/ }),
+    changed.getByRole("link", { name: /Download/ }),
   ).toHaveAttribute("href", expect.stringContaining("side=after"));
   expect(
     screen.queryByRole("group", { name: "File version" }),
@@ -73,38 +75,20 @@ test("changed binary files display both revisions with their own downloads", asy
 });
 
 test("a failed original preview can retry without replacing the working revision", async () => {
-  let originalAttempts = 0;
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async (url: string) => {
-      const original =
-        new URL(url, "http://localhost").searchParams.get("side") === "before";
-      if (original && ++originalAttempts === 1)
-        return new Response(
-          JSON.stringify({ error: "Original preview unavailable." }),
-          { status: 409 },
-        );
-      return new Response(
-        original ? "Original report contents" : "Updated report contents",
-      );
-    }),
-  );
-  render(<DiffView section={changedBinary} version="v1" />);
-  const original = await screen.findByRole("region", { name: "Original file" });
-  const changed = screen.getByRole("region", { name: "Working tree file" });
-  expect(await within(original).findByRole("alert")).toHaveTextContent(
+  const { original, changed } = await compareReports(true);
+  expect(await original.findByRole("alert")).toHaveTextContent(
     "Original preview unavailable.",
   );
   expect(
-    await within(changed).findByText("Updated report contents"),
+    await changed.findByText("Updated report contents"),
   ).toBeVisible();
   fireEvent.click(
-    within(original).getByRole("button", { name: "Retry preview" }),
+    original.getByRole("button", { name: "Retry preview" }),
   );
   expect(
-    await within(original).findByText("Original report contents"),
+    await original.findByText("Original report contents"),
   ).toBeVisible();
-  expect(within(changed).getByText("Updated report contents")).toBeVisible();
+  expect(changed.getByText("Updated report contents")).toBeVisible();
 });
 
 test.each(["added", "deleted"])(
@@ -251,60 +235,30 @@ test("unsupported binaries show file details without trying to render them", asy
   expect(screen.getByRole("link", { name: /Download/ })).toBeInTheDocument();
 });
 
+function renderDocument(kind: "word" | "spreadsheet", path: string, bytes: Uint8Array) {
+  vi.stubGlobal("fetch", async () => new Response(new Uint8Array(bytes)));
+  const mimeType = kind === "word"
+    ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    : "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+  const section: DiffSection = {
+    id: path, path, role: "Docs", binary: true,
+    file: { kind, mimeType, before: null, after: { size: bytes.byteLength, hash: path } },
+  };
+  render(<DiffView section={section} version="v1" />);
+}
+
 test("Word previews render the contents of a real DOCX document", async () => {
   const bytes = await readFile(
     `${process.cwd()}/node_modules/mammoth/test/test-data/single-paragraph.docx`,
   );
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(new Uint8Array(bytes))),
-  );
-  render(
-    <DiffView
-      section={{
-        id: "word",
-        path: "report.docx",
-        role: "Docs",
-        binary: true,
-        file: {
-          kind: "word",
-          mimeType:
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          before: null,
-          after: { size: bytes.length, hash: "docx" },
-        },
-      }}
-      version="v1"
-    />,
-  );
+  renderDocument("word", "report.docx", bytes);
   expect(
     await screen.findByText("Walking on imported air", {}, { timeout: 5000 }),
   ).toBeVisible();
 });
 
 test("damaged Word documents show a recoverable error and keep the download available", async () => {
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response("Invalid DOCX contents")),
-  );
-  render(
-    <DiffView
-      section={{
-        id: "damaged-word",
-        path: "damaged.docx",
-        role: "Docs",
-        binary: true,
-        file: {
-          kind: "word",
-          mimeType:
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-          before: null,
-          after: { size: 21, hash: "damaged" },
-        },
-      }}
-      version="v1"
-    />,
-  );
+  renderDocument("word", "damaged.docx", new TextEncoder().encode("Invalid DOCX contents"));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     /could not be read/i,
   );
@@ -320,28 +274,7 @@ test("spreadsheet previews render workbook cells and switch between worksheets",
   ]);
   workbook.addWorksheet("Notes").addRows([["Release notes"]]);
   const bytes = await workbook.xlsx.writeBuffer();
-  vi.stubGlobal(
-    "fetch",
-    vi.fn(async () => new Response(new Uint8Array(bytes))),
-  );
-  render(
-    <DiffView
-      section={{
-        id: "xlsx",
-        path: "results.xlsx",
-        role: "Docs",
-        binary: true,
-        file: {
-          kind: "spreadsheet",
-          mimeType:
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-          before: null,
-          after: { size: bytes.byteLength, hash: "xlsx" },
-        },
-      }}
-      version="v1"
-    />,
-  );
+  renderDocument("spreadsheet", "results.xlsx", new Uint8Array(bytes));
   expect(
     await screen.findByText("Pipeline", {}, { timeout: 5000 }),
   ).toBeVisible();

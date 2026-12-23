@@ -1,8 +1,7 @@
 import { defineConfig, normalizePath } from "vite";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { viteStaticCopy } from "vite-plugin-static-copy";
-import { resolve } from "node:path";
 import { WorkspaceStore } from "./server/workspace.js";
 import { createApi } from "./server/api.js";
 import react from "@vitejs/plugin-react";
@@ -12,8 +11,21 @@ import { fileURLToPath } from "node:url";
 const require = createRequire(import.meta.url);
 const pdfjsPath = dirname(require.resolve("pdfjs-dist/package.json"));
 
+function configureApi(server) {
+  const store = new WorkspaceStore({ stateFile: resolve(".ordiff/workspace.json") });
+  server.httpServer?.once("close", () => { void store.close(); });
+  server.middlewares.use(createApi({ store }));
+}
+
 export default defineConfig({
-  worker: { format: "es" },
+  worker: {
+    format: "es",
+    // The no-Worker fallback imports the very same module as the worker.
+    plugins: () => [{
+      name: "worker-exports",
+      options: (options) => ({ ...options, preserveEntrySignatures: "strict" }),
+    }],
+  },
   resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
   server: { host: "127.0.0.1", port: 5173, strictPort: true },
   preview: { host: "127.0.0.1", port: 5173, strictPort: true },
@@ -29,16 +41,8 @@ export default defineConfig({
     }),
     {
       name: "ordiff-local-api",
-      configureServer(server) {
-        const store=new WorkspaceStore({stateFile:resolve(".ordiff/workspace.json")});
-        server.httpServer?.once("close",()=>{void store.close();});
-        server.middlewares.use(createApi({store}));
-      },
-      configurePreviewServer(server) {
-        const store=new WorkspaceStore({stateFile:resolve(".ordiff/workspace.json")});
-        server.httpServer?.once("close",()=>{void store.close();});
-        server.middlewares.use(createApi({store}));
-      },
+      configureServer: configureApi,
+      configurePreviewServer: configureApi,
     },
   ],
 });
