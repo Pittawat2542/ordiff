@@ -1,3 +1,4 @@
+import { mcpClient } from './mcp-client.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
@@ -65,45 +66,32 @@ test('signed bundle runs Git and MCP using only its own runtime and resources', 
   assert.equal(config.args[0], join(runtime, 'server/mcp.js'));
   const mcp = spawn(config.command, config.args, { cwd: dir, env: { PATH: '/usr/bin:/bin', ...config.env }, stdio: ['pipe', 'pipe', 'inherit'] });
   t.after(() => mcp.kill());
-  const replies = createInterface({ input: mcp.stdout });
-  let id = 0;
-  const rpc = async (method, params) => {
-    const result = once(replies, 'line');
-    mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }) + '\n');
-    const [line] = await result;
-    const response = JSON.parse(line);
-    assert.equal(response.error, undefined);
-    return response.result;
-  };
-  await rpc('initialize', { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'packaged-test', version: '1' } });
-  mcp.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
-  const context = JSON.parse((await rpc('tools/call', { name: 'get_review_context', arguments: { includeDiff: true } })).content[0].text);
+  const { call, tool } = await mcpClient(mcp);
+  const context = await call('get_review_context', { includeDiff: true });
   assert.equal(context.sections[0].path, 'example.ts');
-  const plan = await rpc('tools/call', { name: 'submit_review_plan', arguments: { version: context.version, groups: [{ title: 'Desktop integration', sections: [context.sections[0].id], explanations: { [context.sections[0].id]: 'Read the bundled backend result.' } }] } });
-  assert.equal(plan.isError, undefined);
-  assert.equal(JSON.parse(plan.content[0].text).behaviors, 1);
+  const id = context.sections[0].id;
+  const plan = await call('submit_review_plan', {
+    version: context.version,
+    groups: [{ title: 'Desktop integration', sections: [id], explanations: { [id]: 'Read the bundled backend result.' } }],
+  });
+  assert.equal(plan.behaviors, 1);
   const exited = once(child, 'exit');
   child.stdin.end();
   await exited;
-  const unavailable = await rpc('tools/call', { name: 'get_review_context', arguments: {} });
+  const unavailable = await tool('get_review_context');
   assert.equal(unavailable.isError, true);
   assert.match(unavailable.content[0].text, /Open Ordiff/);
   const checkout = await realpath(await mkdtemp(join(tmpdir(), 'ordiff-headless-')));
   t.after(() => rm(checkout, {recursive:true, force:true}));
   execFileSync('/usr/bin/git', ['-C', checkout, 'init', '-q']);
   await writeFile(join(checkout,'queued.ts'), 'export const queued = true;\n');
-  const call = async (name, args) => {
-    const result = await rpc('tools/call', {name, arguments:args});
-    assert.ok(!result.isError, result.content[0].text);
-    return JSON.parse(result.content[0].text);
-  };
   const captured = await call('get_review_context', {repositoryPath:checkout, includeDiff:true});
   const submission = {captureRef:captured.captureRef,
     groups:[{title:'Offline review',sections:[captured.sections[0].id]}]};
   const delivered = await call('submit_review_plan', submission);
   assert.equal(delivered.status, 'queued');
   assert.equal((await call('submit_review_plan', submission)).receipt, delivered.receipt);
-  const offlineFeedback = await rpc('tools/call', {name:'list_feedback_batches',arguments:{repositoryPath:checkout}});
+  const offlineFeedback = await tool('list_feedback_batches', {repositoryPath:checkout});
   assert.equal(offlineFeedback.isError, true);
   await rm(checkout, {recursive:true});
   const reopened = spawn(node, [join(runtime, 'server/desktop.js')], {
@@ -121,4 +109,21 @@ test('signed bundle runs Git and MCP using only its own runtime and resources', 
   assert.ok(handoff.sections[0].lines.some(line => line.text.includes('queued = true')));
   assert.equal((await call('submit_review_plan', submission)).receipt, delivered.receipt);
 
+  // Trigger both lazy preview imports from the bundled backend.
+  const documents = await mkdtemp(join(tmpdir(), 'ordiff-documents-'));
+  t.after(() => rm(documents, { recursive: true, force: true }));
+  execFileSync('/usr/bin/git', ['init', '-q', documents]);
+  await writeFile(join(documents, 'guide.md'), '![Diagram](diagram.svg)\n');
+  await writeFile(join(documents, 'diagram.svg'), '<svg><text>Diagram</text></svg>');
+  await writeFile(join(documents, 'sample.doc'), await readFile(join(root, 'node_modules/mammoth/test/test-data/single-paragraph.docx')));
+  const preview = (await (await post('/api/repository', { path: documents })).json()).workspace;
+  const file = async (path, options) => {
+    const sectionId = preview.sections.find(section => section.path === path).id;
+    const query = new URLSearchParams({ sectionId, version: preview.version, side: 'after', ...options });
+    const response = await fetch(url + '/api/file?' + query);
+    assert.equal(response.status, 200);
+    return response.text();
+  };
+  assert.match(await file('guide.md', { resource: 'diagram.svg' }), /Diagram/);
+  assert.equal(await file('sample.doc', { format: 'text' }), 'Walking on imported air\n');
 });

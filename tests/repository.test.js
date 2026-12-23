@@ -1,22 +1,16 @@
 import test from 'node:test';
 import { preview } from './publication.js';
 import assert from 'node:assert/strict';
-import { mkdtemp, mkdir, writeFile, readFile, rm, symlink, realpath } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { mkdir, writeFile, readFile, rm, symlink } from 'node:fs/promises';
+import { homedir } from 'node:os';
 import { join, relative } from 'node:path';
-import { execFileSync } from 'node:child_process';
+import { git, tempDirectory, testRepository } from './fixtures.js';
+import { HandoffQueue } from '../server/handoff-queue.js';
 import { readRepository } from '../server/git.js';
 import { WorkspaceStore } from '../server/workspace.js';
 
-function git(path, ...args) { return execFileSync('git', ['-C', path, ...args], { encoding: 'utf8' }).trim(); }
-
 async function fixture(t, committed = true) {
-  const path = await realpath(await mkdtemp(join(tmpdir(), 'ordiff-git-')));
-  t.after(() => rm(path, { recursive: true, force: true }));
-  git(path, 'init', '-q');
-  git(path, 'config', 'user.email', 'test@example.invalid');
-  git(path, 'config', 'user.name', 'Ordiff Test');
-  git(path, 'config', 'commit.gpgsign', 'false');
+  const path = await testRepository(t);
   await writeFile(join(path, '.gitignore'), 'ignored.txt\n.ordiff/\n');
   await mkdir(join(path, 'pipeline'));
   await writeFile(join(path, 'pipeline/run.ts'), 'export const status = "running";\n');
@@ -63,17 +57,6 @@ test('supports unborn repositories, binary additions, and symlinks without readi
   assert.ok(snapshot.sections.find(s => s.path === 'external-link').lines.some(line => line.text === '/private/does-not-exist-ordiff'));
 });
 
-test('diff versions and hunk identifiers change when the underlying change changes', async t => {
-  const path = await fixture(t);
-  await writeFile(join(path, 'pipeline/run.ts'), 'export const status = "failed";\n');
-  const first = await readRepository(path);
-  assert.equal((await readRepository(path)).version, first.version);
-  await writeFile(join(path, 'pipeline/run.ts'), 'export const status = "completed";\n');
-  const next = await readRepository(path);
-  assert.notEqual(next.version, first.version);
-  assert.notEqual(next.sections[0].id, first.sections[0].id);
-});
-
 test('keeps separate hunks in one file independently addressable and includes deleted lines', async t => {
   const path = await fixture(t);
   const original = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`);
@@ -104,8 +87,7 @@ test('accepts an ordered plan only for real current hunks and leaves uncovered c
   await writeFile(join(path, 'pipeline/run.ts'), 'export const status = "failed";\n');
   await writeFile(join(path, 'new.md'), 'Document failure.\n');
   const store = new WorkspaceStore();
-  await store.connect(path);
-  const snapshot = store.snapshot();
+  const snapshot = await store.connect(path);
   const id = snapshot.sections.find(s => s.path === 'pipeline/run.ts').id;
   await store.submitPlan({ version: snapshot.version, groups: [{ id: 'failure', title: 'Expose failure status', description: 'Trace the new status.', steps: [{ sectionId: id, explanation: 'Start with the pipeline contract.' }] }] });
   assert.deepEqual(store.snapshot().groups[0].sections, [id]);
@@ -114,18 +96,21 @@ test('accepts an ordered plan only for real current hunks and leaves uncovered c
   await assert.rejects(store.submitPlan({ version: snapshot.version, groups: [{ id: 'bad', title: 'Unknown', description: '', steps: [{ sectionId: 'invented', explanation: '' }] }] }), /unknown|section/i);
 });
 
-test('editing the repository invalidates an old plan and rejects stale submissions', async t => {
+test('an edit changes snapshot and hunk IDs and rejects a stale plan', async t => {
   const path = await fixture(t);
   await writeFile(join(path, 'pipeline/run.ts'), 'export const status = "failed";\n');
   const store = new WorkspaceStore();
-  await store.connect(path);
-  const first = store.snapshot();
+  const first = await store.connect(path);
+  assert.equal((await readRepository(path)).version, first.version);
   const plan = { version: first.version, groups: [{ id: 'failure', title: 'Failure status', description: '', steps: [{ sectionId: first.sections[0].id, explanation: 'Review the new state.' }] }] };
   await store.submitPlan(plan);
   await writeFile(join(path, 'pipeline/run.ts'), 'export const status = "completed";\n');
   await assert.rejects(store.submitPlan(plan), /changed|stale|version/i);
   assert.equal(store.snapshot().groups.length, 0);
-  assert.equal(store.snapshot().planStatus, 'stale');
+  const updated = store.snapshot();
+  assert.notEqual(updated.version, first.version);
+  assert.notEqual(updated.sections[0].id, first.sections[0].id);
+  assert.equal(updated.planStatus, 'stale');
 });
 
 test('repository selection and a valid plan survive a restart and reopening the same checkout', async t => {
@@ -133,8 +118,7 @@ test('repository selection and a valid plan survive a restart and reopening the 
   await writeFile(join(path, 'pipeline/run.ts'), 'export const status = "failed";\n');
   const stateFile = join(path, '.ordiff/workspace.json');
   const first = new WorkspaceStore({ stateFile });
-  await first.connect(path);
-  const snapshot = first.snapshot();
+  const snapshot = await first.connect(path);
   await first.submitPlan({ version: snapshot.version, groups: [{ id: 'failure', title: 'Failure state', description: '', steps: [{ sectionId: snapshot.sections[0].id, explanation: 'Follow the state.' }] }] });
   const restored = new WorkspaceStore({ stateFile });
   const traceFile = join(path, '.ordiff/startup-git.trace');
@@ -170,8 +154,7 @@ test('restoring preserves the active durable pass despite stale legacy plans and
   await writeFile(join(path, 'pipeline/run.ts'), 'export const status = "failed";\n');
   const stateFile = join(path, '.ordiff/workspace.json');
   const store = new WorkspaceStore({ stateFile });
-  await store.connect(path);
-  const snapshot = store.snapshot();
+  const snapshot = await store.connect(path);
   const plan = { version: snapshot.version, groups: [{ id: 'failure', title: 'Failure state', description: '', steps: [{ sectionId: snapshot.sections[0].id, explanation: '' }] }] };
   await store.submitPlan(plan);
   const saved = JSON.parse(await readFile(stateFile, 'utf8'));
@@ -195,10 +178,10 @@ test('restoring preserves the active durable pass despite stale legacy plans and
 
 test('recent history keeps ten entries and survives disconnect and restart', async t => {
   const roots = [];
-  const stateFile = join(await fixture(t), '.ordiff/workspace.json');
+  const stateFile = join(await tempDirectory(t), 'workspace.json');
   const store = new WorkspaceStore({ stateFile });
   for (let i = 0; i < 11; i++) {
-    const path = await fixture(t);
+    const path = await testRepository(t);
     roots.push(path);
     await store.connect(path);
   }
@@ -245,6 +228,11 @@ test('home-relative repository paths resolve to their canonical root', async t =
   assert.equal(snapshot.repo.path, path);
 });
 
+function planFor(snapshot, title) {
+  const group = { id: 'g', title, sections: [snapshot.sections[0].id], explanations: {} };
+  return { snapshotId: snapshot.version, groups: [group] };
+}
+
 test("queued handoffs survive deletion of their checkout, duplicate delivery and restart", async (t) => {
   const root = await fixture(t);
   const path = await fixture(t);
@@ -253,20 +241,9 @@ test("queued handoffs survive deletion of their checkout, duplicate delivery and
   await initial.connect(root);
   await writeFile(join(path, "note.txt"), "original handoff\n");
   const snapshot = await readRepository(path);
-  const { HandoffQueue } = await import("../server/handoff-queue.js");
   const queue = new HandoffQueue(join(root, ".ordiff"));
   queue.capture(snapshot);
-  const plan = {
-    snapshotId: snapshot.version,
-    groups: [
-      {
-        id: "g",
-        title: "Read note",
-        sections: [snapshot.sections[0].id],
-        explanations: {},
-      },
-    ],
-  };
+  const plan = planFor(snapshot, "Read note");
   const receipt = queue.enqueue(path, plan);
   assert.equal(queue.enqueue(path, plan), receipt);
   await rm(path, { recursive: true });
@@ -284,7 +261,6 @@ test("queued handoffs survive deletion of their checkout, duplicate delivery and
 });
 
 test("a full inbox rejects the write and preserves the previous receipt", async (t) => {
-  const { HandoffQueue } = await import("../server/handoff-queue.js");
   const path = await fixture(t, false);
   const snapshot = await readRepository(path);
   const queue = new HandoffQueue(
@@ -292,20 +268,13 @@ test("a full inbox rejects the write and preserves the previous receipt", async 
     Buffer.byteLength(JSON.stringify(snapshot)) + 300,
   );
   queue.capture(snapshot);
-  const groups = [
-    {
-      id: "g",
-      title: "Review",
-      sections: [snapshot.sections[0].id],
-      explanations: {},
-    },
-  ];
-  const receipt = queue.enqueue(path, { snapshotId: snapshot.version, groups });
+  const plan = planFor(snapshot, "Review");
+  const receipt = queue.enqueue(path, plan);
   assert.throws(
     () =>
       queue.enqueue(path, {
-        snapshotId: snapshot.version,
-        groups: [{ ...groups[0], description: "x".repeat(500) }],
+        ...plan,
+        groups: [{ ...plan.groups[0], description: "x".repeat(500) }],
       }),
     /full/,
   );
@@ -320,8 +289,7 @@ test("switching back resumes the selected comparison and can open activity on an
   const other = await fixture(t);
   const store = new WorkspaceStore();
   await writeFile(join(path, "local.txt"), "working changes\n");
-  await store.connect(path);
-  const working = store.snapshot();
+  const working = await store.connect(path);
   const head = git(path, "rev-parse", "HEAD");
   await store.selectComparison(
     { kind: "commits", beforeRef: head, afterRef: head },
@@ -329,18 +297,7 @@ test("switching back resumes the selected comparison and can open activity on an
   );
   const commits = store.snapshot();
   await store.connect(other);
-  await store.agentPlan({
-    repositoryPath: path,
-    snapshotId: working.version,
-    groups: [
-      {
-        id: "local",
-        title: "Read working changes",
-        sections: [working.sections[0].id],
-        explanations: {},
-      },
-    ],
-  });
+  await store.agentPlan({ repositoryPath: path, ...planFor(working, "Read working changes") });
   const entry = store.repositories.find((row) => row.path === path);
   assert.equal(entry.activityComparisonId, working.comparisonId);
   await store.connect(path);
@@ -352,10 +309,7 @@ test("switching back resumes the selected comparison and can open activity on an
 
 test("concurrent agents in sibling worktrees deliver independent plans without changing selection", async (t) => {
   const root = await fixture(t);
-  const base = await realpath(
-    await mkdtemp(join(tmpdir(), "ordiff-worktrees-")),
-  );
-  t.after(() => rm(base, { recursive: true, force: true }));
+  const base = await tempDirectory(t);
   const worktrees = ["api", "web"].map((name) => join(base, name));
   for (const path of worktrees) {
     git(root, "worktree", "add", "--detach", path, "HEAD");
@@ -366,18 +320,7 @@ test("concurrent agents in sibling worktrees deliver independent plans without c
   await Promise.all(
     worktrees.map(async (repositoryPath) => {
       const { snapshot } = await store.agentContext({ repositoryPath });
-      await store.agentPlan({
-        repositoryPath,
-        snapshotId: snapshot.version,
-        groups: [
-          {
-            id: "changes",
-            title: repositoryPath,
-            sections: [snapshot.sections[0].id],
-            explanations: {},
-          },
-        ],
-      });
+      await store.agentPlan({ repositoryPath, ...planFor(snapshot, repositoryPath) });
     }),
   );
   assert.deepEqual(
@@ -397,21 +340,10 @@ test("concurrent agents in sibling worktrees deliver independent plans without c
 test("failed handoff imports identify the checkout and can be retried after storage is available", async (t) => {
   const root = await fixture(t, false);
   const stateFile = join(root, ".ordiff/workspace.json");
-  const { HandoffQueue } = await import("../server/handoff-queue.js");
   const snapshot = await readRepository(root);
   const queue = new HandoffQueue(join(root, ".ordiff"));
   queue.capture(snapshot);
-  const receipt = queue.enqueue(root, {
-    snapshotId: snapshot.version,
-    groups: [
-      {
-        id: "work",
-        title: "Work",
-        sections: [snapshot.sections[0].id],
-        explanations: {},
-      },
-    ],
-  });
+  const receipt = queue.enqueue(root, planFor(snapshot, "Work"));
   const limited = new WorkspaceStore({
     stateFile,
     reviewLimits: { maxBytes: 1 },
@@ -432,18 +364,7 @@ test("a plan can target the same subdirectory used for its capture", async (t) =
   const repositoryPath = join(path, "pipeline");
   const store = new WorkspaceStore();
   const { snapshot } = await store.agentContext({ repositoryPath });
-  await store.agentPlan({
-    repositoryPath,
-    snapshotId: snapshot.version,
-    groups: [
-      {
-        id: "subdir",
-        title: "Subdirectory",
-        sections: [snapshot.sections[0].id],
-        explanations: {},
-      },
-    ],
-  });
+  await store.agentPlan({ repositoryPath, ...planFor(snapshot, "Subdirectory") });
   assert.equal(store.repositories[0].path, path);
 });
 
@@ -451,8 +372,7 @@ test("published feedback and outcome reports stay in their originating checkout"
   const first = await fixture(t, false);
   const other = await fixture(t);
   const store = new WorkspaceStore();
-  await store.connect(first);
-  const { repositoryId, comparisonId, version } = store.snapshot();
+  const { repositoryId, comparisonId, version } = await store.connect(first);
   const scope = { repositoryId, comparisonId };
   const comment = await store.cycleAction("comment.create", {
     path: "pipeline/run.ts",
