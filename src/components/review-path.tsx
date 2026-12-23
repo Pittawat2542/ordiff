@@ -26,7 +26,7 @@ export function ReviewPath({
       Math.max(0, box.right - viewport.right + 4);
     path.scrollLeft += offset;
   }, [activeId, sections]);
-  const reviewed = new Set(review.state.reviewed);
+  const reviewed = review.model.reviewedSet(review.state);
   const roles = new Map<string, number>();
   for (const section of sections) {
     roles.set(section.role, (roles.get(section.role) || 0) + 1);

@@ -7,14 +7,18 @@ import type {
   Workspace,
 } from "./types";
 
-export function createReviewModel(dataset: ReviewDataset) {
-  const DIFF_VERSION = dataset.version;
-  const groups = dataset.groups || [];
+const views = ["behavior", "all", "ungrouped", "deferred", "since"];
+const positionsOf = (ids: string[]) => new Map(ids.map((id, i) => [id, i]));
+export const clearFilters = {
+  query: "", filter: "all", pathFilter: "", changeFilter: "", feedbackOnly: false,
+} as const;
+
+function indexReview({ groups = [], sections: source = [] }: ReviewDataset) {
   const firstGroup = new Map<string, string>();
   for (const group of groups)
     for (const id of group.sections)
       if (!firstGroup.has(id)) firstGroup.set(id, group.id);
-  const sections: ReviewSection[] = (dataset.sections || []).map((section) => ({
+  const sections: ReviewSection[] = source.map((section) => ({
     ...section,
     checklist: section.checklist || [],
     lines: section.lines || [],
@@ -27,28 +31,47 @@ export function createReviewModel(dataset: ReviewDataset) {
     groups.map((group) => [group.id, group]),
   );
   const guidedOrder = [...firstGroup.keys()].filter((id) => sectionById[id]);
-  const reviewOrder = [
-    ...new Set([...guidedOrder, ...sections.map((s) => s.id)]),
-  ];
-  const searchable = new Map<string, string>();
-  const visibleByState = new WeakMap<ReviewState, ReviewSection[]>();
-  const reviewedIds = new WeakMap<string[], Set<string>>();
-  function reviewedSet(state: ReviewState) {
-    let ids = reviewedIds.get(state.reviewed);
-    if (!ids) {
-      ids = new Set(state.reviewed);
-      reviewedIds.set(state.reviewed, ids);
+  const ungrouped = sections.filter(s => !s.group);
+  return {
+    source, groups, sections, sectionById, groupById, guidedOrder, ungrouped,
+    guidedPositions: positionsOf(guidedOrder),
+    reviewOrder: [...new Set([...guidedOrder, ...ungrouped.map(s => s.id)])],
+    searchable: new Map<string, string>(),
+  };
+}
+
+export function createReviewModel(
+  dataset: ReviewDataset,
+  previous?: ReturnType<typeof indexReview>,
+) {
+  // A cycle update can replace feedback or decisions without changing the
+  // immutable source or plan. Only those two inputs affect the search index.
+  const index = previous && previous.source === dataset.sections &&
+    (previous.groups === dataset.groups ||
+      JSON.stringify(previous.groups) === JSON.stringify(dataset.groups))
+    ? previous : indexReview(dataset);
+  const { groups, sections, sectionById, groupById, guidedOrder, reviewOrder,
+    ungrouped, searchable } = index;
+  const cycle = (dataset as Workspace).cycle;
+  let reviewedIds: string[] | undefined;
+  let done: Set<string>;
+  const progress = new Map<string | null, {reviewed: number; total: number; percent: number}>();
+
+  function reviewedSet(state: ReviewState): ReadonlySet<string> {
+    if (reviewedIds !== state.reviewed) {
+      reviewedIds = state.reviewed;
+      done = new Set(reviewedIds);
+      progress.clear();
     }
-    return ids;
+    return done;
   }
 
   function createReview(saved?: unknown): ReviewState {
     const candidate =
       saved && typeof saved === "object" ? (saved as Partial<ReviewState>) : {};
-    const source = candidate.version === DIFF_VERSION ? candidate : {};
-    const reviewed = Array.isArray(source.reviewed)
-      ? [...new Set(source.reviewed.filter((id) => sectionById[id]))]
-      : [];
+    const source = candidate.version === dataset.version ? candidate : {};
+    const done = new Set(Array.isArray(source.reviewed)
+      ? source.reviewed.filter(id => Object.hasOwn(sectionById, id)) : []);
     const notes: Record<string, string> = {};
     const deferNotes: Record<string, string> = {};
     const checks: Record<string, number[]> = {};
@@ -79,9 +102,7 @@ export function createReviewModel(dataset: ReviewDataset) {
         : groups[0]?.id || null;
     const view =
       source.view &&
-      ["behavior", "all", "ungrouped", "deferred", "since"].includes(
-        source.view,
-      ) &&
+      views.includes(source.view) &&
       (source.view !== "behavior" || groups.length)
         ? source.view
         : groups.length
@@ -93,40 +114,35 @@ export function createReviewModel(dataset: ReviewDataset) {
     )
       activeId = groupById[groupId || ""]?.sections[0] || null;
     return {
-      version: DIFF_VERSION,
+      version: dataset.version,
       view,
       groupId,
       activeId,
-      reviewed,
+      reviewed: [...done],
       deferred: (Array.isArray(source.deferred) ? source.deferred : []).filter(
-        (id) => sectionById[id] && !reviewed.includes(id),
+        (id) => sectionById[id] && !done.has(id),
       ),
       notes,
       deferNotes,
       checks,
       theme: candidate.theme === "dark" ? "dark" : "light",
-      query: "",
-      filter: "all",
+      ...clearFilters,
       revisit: false,
     };
   }
 
-  function getActiveSection(state: ReviewState) {
-    return getVisibleSections(state).find((s) => s.id === state.activeId);
-  }
-
   function getProgress(state: ReviewState, groupId: string | null = null) {
-    const ids =
-      groupId && groupById[groupId]
-        ? [...new Set(groupById[groupId].sections)]
-        : reviewOrder;
     const done = reviewedSet(state);
-    const reviewed = ids.filter((id) => done.has(id)).length;
-    return {
-      reviewed,
-      total: ids.length,
-      percent: ids.length ? Math.round((reviewed / ids.length) * 100) : 0,
-    };
+    const cached = progress.get(groupId);
+    if (cached) return cached;
+    const ids = groupId && groupById[groupId]
+      ? new Set(groupById[groupId].sections) : reviewOrder;
+    let reviewed = 0;
+    for (const id of ids) if (done.has(id)) reviewed++;
+    const total = ids instanceof Set ? ids.size : ids.length;
+    const value = { reviewed, total, percent: total ? Math.round(reviewed / total * 100) : 0 };
+    progress.set(groupId, value);
+    return value;
   }
 
   function searchText(section: ReviewSection) {
@@ -147,67 +163,67 @@ export function createReviewModel(dataset: ReviewDataset) {
     return text;
   }
 
-  function getVisibleSections(state: ReviewState) {
-    const cached = visibleByState.get(state);
-    if (cached) return cached;
-    let visible =
-      state.query.trim() || ["all", "since", "deferred"].includes(state.view)
-        ? sections
-        : state.view === "ungrouped"
-          ? sections.filter((section) => !section.group)
-          : (groupById[state.groupId || ""]?.sections || [])
-              .map((id) => sectionById[id])
-              .filter(Boolean);
+  function filterSections(state: ReviewState) {
     const query = state.query.trim().toLowerCase();
-    if (query) visible = visible.filter((s) => searchText(s).includes(query));
+    let visible = sections;
+    if (query) visible = sections.filter(s => searchText(s).includes(query));
+    else if (state.view === "ungrouped") visible = ungrouped;
+    else if (state.view === "behavior")
+      visible = (groupById[state.groupId || ""]?.sections || [])
+        .map(id => sectionById[id]).filter(Boolean);
+
     if (state.filter === "reviewed" || state.filter === "unreviewed") {
       const done = reviewedSet(state);
-      visible = visible.filter(
-        (s) => done.has(s.id) === (state.filter === "reviewed"),
-      );
+      visible = visible.filter(s => done.has(s.id) === (state.filter === "reviewed"));
     }
     if (state.view === "deferred" || state.filter === "deferred") {
       const deferred = new Set(state.deferred);
-      visible = visible.filter((s) => deferred.has(s.id));
+      visible = visible.filter(s => deferred.has(s.id));
     }
-    if (state.pathFilter)
-      visible = visible.filter((s) => s.path === state.pathFilter);
-    const cycle = (dataset as Workspace).cycle;
-    if (state.changeFilter)
-      visible = visible.filter(
-        (s) =>
-          (cycle?.changes.matches[s.id]?.kind || "added") ===
-          state.changeFilter,
-      );
+    if (state.pathFilter) visible = visible.filter(s => s.path === state.pathFilter);
+    const change = (s: ReviewSection) => cycle?.changes.matches[s.id]?.kind || "added";
+    if (state.changeFilter) visible = visible.filter(s => change(s) === state.changeFilter);
     if (state.feedbackOnly) {
-      const paths = new Set(
-        cycle?.feedback.comments
-          .filter((c) => c.status !== "resolved" && c.text.trim())
-          .map((c) => c.path),
-      );
-      visible = visible.filter((s) => paths.has(s.path));
+      const paths = new Set(cycle?.feedback.comments
+        .filter(c => c.status !== "resolved" && c.text.trim()).map(c => c.path));
+      visible = visible.filter(s => paths.has(s.path));
     }
     if (state.view === "since")
-      visible = [...visible].sort(
-        (a, b) =>
-          Number(cycle?.changes.matches[a.id]?.kind === "unchanged") -
-          Number(cycle?.changes.matches[b.id]?.kind === "unchanged"),
-      );
-    visibleByState.set(state, visible);
+      visible = [...visible].sort((a, b) =>
+        Number(change(a) === "unchanged") - Number(change(b) === "unchanged"));
     return visible;
   }
 
-  function navigationOrder(state: ReviewState) {
-    if (
-      state.view === "behavior" &&
-      !state.query.trim() &&
-      state.filter === "all" &&
-      !state.pathFilter &&
-      !state.changeFilter &&
-      !state.feedbackOnly
-    )
-      return guidedOrder;
-    return getVisibleSections(state).map((section) => section.id);
+  // Selection and notes do not affect which rows belong to the current view.
+  function indexView(state: ReviewState) {
+    const visible = filterSections(state);
+    const ids = visible.map(s => s.id);
+    const order = state.view === "behavior" && !state.query.trim() && state.filter === "all" &&
+      !state.pathFilter && !state.changeFilter && !state.feedbackOnly ? guidedOrder : ids;
+    return { state, visible, order, positions: positionsOf(ids) };
+  }
+
+  const filters = ["view", "groupId", "query", "filter", "pathFilter",
+    "changeFilter", "feedbackOnly", "reviewed", "deferred"] as const;
+  let cachedView: ReturnType<typeof indexView> | undefined;
+  function viewFor(state: ReviewState) {
+    const cached = cachedView;
+    if (cached && (cached.state === state || filters.every(key => cached.state[key] === state[key])))
+      return cached;
+    cachedView = indexView(state);
+    return cachedView;
+  }
+
+  function getActiveSection(state: ReviewState) {
+    const { visible, positions } = viewFor(state);
+    return visible[positions.get(state.activeId || "") ?? -1];
+  }
+
+  function navigation(state: ReviewState) {
+    const { order, positions } = viewFor(state);
+    const id = state.activeId || "";
+    const localIndex = positions.get(id) ?? -1;
+    return { order, localIndex, index: order === guidedOrder ? index.guidedPositions.get(id) ?? -1 : localIndex };
   }
 
   function advance(
@@ -253,11 +269,7 @@ export function createReviewModel(dataset: ReviewDataset) {
       ? next
       : {
           ...next,
-          query: "",
-          filter: "all",
-          pathFilter: "",
-          changeFilter: "",
-          feedbackOnly: false,
+          ...clearFilters,
         };
   }
 
@@ -297,16 +309,8 @@ export function createReviewModel(dataset: ReviewDataset) {
         };
       }
       case "view":
-        if (
-          !["all", "ungrouped", "behavior", "deferred", "since"].includes(
-            action.view,
-          )
-        )
-          return state;
-        const visible =
-          action.view === "ungrouped"
-            ? sections.filter((s) => !s.group)
-            : sections;
+        if (!views.includes(action.view)) return state;
+        const visible = action.view === "ungrouped" ? ungrouped : sections;
         return {
           ...state,
           view: action.view,
@@ -365,8 +369,7 @@ export function createReviewModel(dataset: ReviewDataset) {
       }
       case "next":
       case "previous": {
-        const order = navigationOrder(state);
-        const index = order.indexOf(state.activeId || "");
+        const { order, index } = navigation(state);
         const id = order[index + (action.type === "next" ? 1 : -1)];
         if (!id) return state;
         return {
@@ -403,12 +406,16 @@ export function createReviewModel(dataset: ReviewDataset) {
     groupById,
     sectionById,
     guidedOrder,
-    navigationOrder,
+    index,
+    ungrouped,
+    reviewedSet,
+    navigation,
+    navigationOrder: (state: ReviewState) => navigation(state).order,
     advance,
     createReview,
     reduceReview,
     getProgress,
-    getVisibleSections,
+    getVisibleSections: (state: ReviewState) => viewFor(state).visible,
     getActiveSection,
     getReviewStatus,
   };

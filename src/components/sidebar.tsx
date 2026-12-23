@@ -1,8 +1,8 @@
 import { sectionLocation } from "../lib/diff";
-import { useEffect, useMemo, useRef, type RefObject } from "react";
+import { memo, useEffect, useMemo, useRef, type RefObject } from "react";
 import { Icon } from "../icons";
 import type { ReviewController } from "../hooks/use-review";
-import type { ReviewAction, ReviewFilter, ReviewSection } from "../types";
+import type { ReviewAction, ReviewFilter, ReviewSection, ReviewView } from "../types";
 import { Button } from "./ui/button";
 import { CycleToolbar } from "./cycle-toolbar";
 import { Brand } from "./brand";
@@ -37,14 +37,12 @@ export function Sidebar({
     state.changeFilter,
     state.feedbackOnly,
   ].filter(Boolean).length;
-  const reviewed = new Set(state.reviewed);
-  const deferred = new Set(state.deferred);
-  const ungrouped = model.sections.filter((section) => !section.group);
-  const remaining = ungrouped.filter(
-    (section) => !reviewed.has(section.id),
-  ).length;
-  const files = useMemo(
-    () => [...new Set(model.sections.map((s) => s.path))],
+  const { ungrouped } = model;
+  const reviewed = model.reviewedSet(state);
+  const deferred = useMemo(() => new Set(state.deferred), [state.deferred]);
+  const fileOptions = useMemo(
+    () => [...new Set(model.sections.map(s => s.path))].map(path =>
+      <option key={path}>{path}</option>),
     [model.sections],
   );
   const comments = useMemo(() => {
@@ -86,8 +84,29 @@ export function Sidebar({
           (comments.byFile.get(section.path) || 0) +
           (comments.bySection.get(section.id) || 0)
         }
-        onSelect={() => navigate({ type: "section", id: section.id })}
+        navigate={navigate}
       />
+    );
+  }
+  function scope(view: ReviewView, icon: string, label: string, count?: number) {
+    const selected = state.view === view && (!searching || view === "deferred" || view === "since");
+    const action: ReviewAction = view === "behavior"
+      ? { type: "group", id: state.groupId || model.groups[0].id }
+      : { type: "view", view };
+    const title = view === "ungrouped"
+      ? `${ungrouped.filter(s => !reviewed.has(s.id)).length} need review`
+      : undefined;
+    return (
+      <Button
+        variant="unstyled"
+        className={`plain-nav ${selected ? "selected" : ""}`}
+        aria-current={selected ? "page" : undefined}
+        onClick={() => navigate(action)}
+      >
+        <Icon name={icon} />
+        <span>{label}</span>
+        {count !== undefined && <span className="nav-count" title={title}>{count}</span>}
+      </Button>
     );
   }
   return (
@@ -137,71 +156,13 @@ export function Sidebar({
         )}
       </div>
       <nav className="scope-navigation" aria-label="Review scope">
-        {hasGroups && (
-          <Button
-            variant="unstyled"
-            className={`plain-nav ${guided ? "selected" : ""}`}
-            aria-current={guided ? "page" : undefined}
-            onClick={() =>
-              navigate({
-                type: "group",
-                id: state.groupId || model.groups[0].id,
-              })
-            }
-          >
-            <Icon name="branch" />
-            <span>Behaviors</span>
-            <span className="nav-count">{model.groups.length}</span>
-          </Button>
-        )}
-        <Button
-          variant="unstyled"
-          className={`plain-nav ${state.view === "all" && !searching ? "selected" : ""}`}
-          aria-current={state.view === "all" && !searching ? "page" : undefined}
-          onClick={() => navigate({ type: "view", view: "all" })}
-        >
-          <Icon name="files" />
-          <span>All changes</span>
-          <span className="nav-count">{model.sections.length}</span>
-        </Button>
-        {hasGroups && ungrouped.length > 0 && (
-          <Button
-            variant="unstyled"
-            className={`plain-nav ${state.view === "ungrouped" && !searching ? "selected" : ""}`}
-            aria-current={
-              state.view === "ungrouped" && !searching ? "page" : undefined
-            }
-            onClick={() => navigate({ type: "view", view: "ungrouped" })}
-          >
-            <Icon name="ungrouped" />
-            <span>Ungrouped changes</span>
-            <span className="nav-count" title={`${remaining} need review`}>
-              {ungrouped.length}
-            </span>
-          </Button>
-        )}
-        <Button
-          variant="unstyled"
-          className={`plain-nav ${state.view === "deferred" ? "selected" : ""}`}
-          aria-current={state.view === "deferred" ? "page" : undefined}
-          onClick={() => navigate({ type: "view", view: "deferred" })}
-        >
-          <Icon name="clock" />
-          <span>Needs another look</span>
-          <span className="nav-count">{state.deferred?.length || 0}</span>
-        </Button>
-        {workspace?.cycle?.history.length &&
-        workspace.cycle.history.length > 1 ? (
-          <Button
-            variant="unstyled"
-            className={`plain-nav ${state.view === "since" ? "selected" : ""}`}
-            aria-current={state.view === "since" ? "page" : undefined}
-            onClick={() => navigate({ type: "view", view: "since" })}
-          >
-            <Icon name="retry" />
-            <span>Since previous pass</span>
-          </Button>
-        ) : null}
+        {hasGroups && scope("behavior", "branch", "Behaviors", model.groups.length)}
+        {scope("all", "files", "All changes", model.sections.length)}
+        {hasGroups && ungrouped.length > 0 &&
+          scope("ungrouped", "ungrouped", "Ungrouped changes", ungrouped.length)}
+        {scope("deferred", "clock", "Needs another look", state.deferred?.length || 0)}
+        {workspace?.cycle && workspace.cycle.history.length > 1 &&
+          scope("since", "retry", "Since previous pass")}
       </nav>
       <details className="cycle-filters">
         <summary>
@@ -221,9 +182,7 @@ export function Sidebar({
             }
           >
             <option value="">All files</option>
-            {files.map((path) => (
-              <option key={path}>{path}</option>
-            ))}
+            {fileOptions}
           </select>
         </label>
         {workspace?.cycle && workspace.cycle.history.length > 1 && (
@@ -382,19 +341,19 @@ export function Sidebar({
   );
 }
 
-function SectionLink({
+const SectionLink = memo(function SectionLink({
   section,
   selected,
   reviewed,
   deferred,
-  onSelect,
+  navigate,
   commentCount,
 }: {
   section: ReviewSection;
   selected: boolean;
   reviewed: boolean;
   deferred: boolean;
-  onSelect: () => void;
+  navigate: (action: ReviewAction) => void;
   commentCount: number;
 }) {
   const split = section.path.lastIndexOf("/");
@@ -406,7 +365,7 @@ function SectionLink({
       className={`section-link ${selected ? "selected" : ""}`}
       aria-current={selected ? "true" : undefined}
       title={section.path}
-      onClick={onSelect}
+      onClick={() => navigate({ type: "section", id: section.id })}
     >
       <span
         className={`section-list-icon ${reviewed ? "done" : deferred ? "deferred" : ""}`}
@@ -442,4 +401,4 @@ function SectionLink({
       </span>
     </Button>
   );
-}
+});

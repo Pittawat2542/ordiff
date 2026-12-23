@@ -4,7 +4,7 @@ import { useFeedback } from "../../src/hooks/use-feedback";
 import { useReview } from "../../src/hooks/use-review";
 import { createReviewModel } from "../../src/review";
 import type { Workspace } from "../../src/types";
-import { emitRevision } from "./setup";
+import { emitRevision, emptyCycle, pendingResponse } from "./setup";
 
 function checkout(name = "A", pass = "first"): Workspace {
   return {
@@ -16,28 +16,7 @@ function checkout(name = "A", pass = "first"): Workspace {
     sections: [{ id: "one", role: "Code", path: "one.ts" }],
     groups: [],
     planStatus: "none",
-    cycle: {
-      pass: {
-        id: pass,
-        createdAt: "",
-        snapshotId: "snapshot",
-        previousPassId: null,
-        decisions: {},
-        checks: {},
-        groups: [],
-        planRevision: 0,
-        planHistory: [],
-      },
-      feedback: { comments: [], general: "", revision: 0 },
-      latestSnapshotId: "snapshot",
-      history: [],
-      proposals: [],
-      batches: [],
-      reports: [],
-      changes: { matches: {}, removed: [] },
-      previousDecisions: {},
-      storage: { bytes: 0, snapshots: 1 },
-    },
+    cycle: emptyCycle("snapshot", pass),
   };
 }
 
@@ -50,14 +29,6 @@ const reply = (workspace: Workspace, revision = 1, result: unknown = {}) =>
       { name: workspace.cycle!.pass.id, path: workspace.repo.path },
     ],
   });
-
-function pendingResponse() {
-  let release!: (response: Response) => void;
-  const promise = new Promise<Response>((resolve) => {
-    release = resolve;
-  });
-  return { promise, release };
-}
 
 async function openReview(
   fetcher: (url: string, options?: RequestInit) => Promise<Response>,
@@ -578,3 +549,63 @@ test.each(["before", "during"])(
     expect(result.current.canPublish).toBe(true);
   },
 );
+
+test("a same-snapshot save keeps indexed code and refreshes feedback filters", async () => {
+  const w = checkout();
+  const { result } = await openReview(async (_, options) => {
+    if (!options?.body) return reply(w);
+    w.cycle!.feedback.comments.push({
+      id: "c", path: "one.ts", text: "Check", intent: "note",
+    });
+    return Response.json({
+      revision: 2,
+      reviewUpdate: { version: w.version, groups: [], cycle: w.cycle },
+    });
+  });
+  const section = result.current.model.sections[0];
+  act(() => result.current.dispatch({ type: "facets", feedbackOnly: true }));
+  expect(result.current.state.activeId).toBeNull();
+  await act(() => result.current.cycleAction("comment.create"));
+  expect(result.current.state.activeId).toBe("one");
+  expect(result.current.model.sections[0]).toBe(section);
+});
+
+test("navigation storage restores location without copying the server's decisions and checks", async () => {
+  const w = checkout();
+  w.sections.push({ id: "two", path: "two.ts", role: "Code" });
+  w.cycle!.pass.decisions.one = { status: "reviewed", revision: 1 };
+  w.cycle!.pass.checks = { one: [0] };
+  const first = await openReview(async () => reply(w));
+  act(() => first.result.current.dispatch({ type: "next" }));
+  first.unmount();
+  const saved = JSON.parse(localStorage.getItem("ordiff.navigation.A-comparison.first")!);
+  expect(saved.activeId).toBe("two");
+  expect(saved).not.toHaveProperty("reviewed");
+  expect(saved).not.toHaveProperty("checks");
+  const reopened = await openReview(async () => reply(w));
+  expect(reopened.result.current.state).toMatchObject({
+    activeId: "two", reviewed: ["one"], checks: { one: [0] },
+  });
+});
+
+test("continuing from the summary remembers the selected behavior", () => {
+  const { result } = renderHook(useReview);
+  act(() => result.current.startDemo());
+  act(() => result.current.dispatch({ type: "group", id: "retry-runs" }));
+  act(() => result.current.browse(false));
+  expect(result.current.state.activeId).toBe("status-pipeline");
+  expect(result.current.state.groupId).toBe("retry-runs");
+});
+
+test("Undo after a plan replacement leaves the new behaviors reachable", async () => {
+  const w = checkout();
+  w.sections.push({ id: "two", path: "two.ts", role: "Code" });
+  w.groups = [{ id: "original", title: "First", description: "", sections: ["one"] }];
+  const { result } = await openReview(async () => reply(w));
+  await act(async () => { result.current.markAndContinue(); });
+  const changed = { ...w, groups: [{ id: "changed", title: "Next", description: "", sections: ["two"] }] };
+  act(() => result.current.applyWorkspace(changed, 2));
+  await act(async () => { result.current.undoLastMark(); });
+  expect(result.current.state.activeId).toBe("one");
+  expect(result.current.state.groupId).toBe("changed");
+});

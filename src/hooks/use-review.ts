@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { cycleRequest } from "../lib/cycle-client";
 import * as demo from "../sample-data";
-import { createReviewModel } from "../review";
+import { createReviewModel, clearFilters as noFilters } from "../review";
 import { useFeedback } from "./use-feedback";
 import { isPageHidden } from "../lib/visibility";
 import type {
@@ -18,6 +18,12 @@ import type {
 
 const empty: ReviewDataset = { version: "empty", groups: [], sections: [] };
 const emptyModel = createReviewModel(empty);
+function locationOf({
+  view, groupId, activeId, query, filter, revisit, pathFilter, changeFilter, feedbackOnly,
+}: ReviewState) {
+  return { view, groupId, activeId, query, filter, revisit, pathFilter, changeFilter, feedbackOnly };
+}
+
 type Session = {
   model: ReturnType<typeof createReviewModel>;
   workspace: Workspace | null;
@@ -30,18 +36,7 @@ type Session = {
     decisionRevision?: number;
     previousStatus: "pending" | "reviewed" | "deferred";
     previousNote: string;
-    location: Pick<
-      ReviewState,
-      | "view"
-      | "groupId"
-      | "activeId"
-      | "query"
-      | "filter"
-      | "revisit"
-      | "pathFilter"
-      | "changeFilter"
-      | "feedbackOnly"
-    >;
+    location: ReturnType<typeof locationOf>;
   } | null;
 };
 const keyFor = (workspace: Workspace | null, demoMode = false) => {
@@ -159,7 +154,7 @@ export function useReview() {
         /* Invalid or unavailable saves start fresh. */
       }
       setSession((previous) => {
-        const nextModel = next ? createReviewModel(next) : emptyModel;
+        const nextModel = next ? createReviewModel(next, previous.model.index) : emptyModel;
         const sameDiff =
           previous.workspace?.version === next?.version &&
           previous.workspace?.comparisonId === next?.comparisonId &&
@@ -167,35 +162,26 @@ export function useReview() {
         const samePass =
           sameDiff &&
           previous.workspace?.cycle?.pass.id === next?.cycle?.pass.id;
-        let review = nextModel.createReview(samePass ? previous.review : saved);
+        let review = samePass && next?.cycle && nextModel.index === previous.model.index
+          ? previous.review
+          : nextModel.createReview(samePass ? previous.review : saved);
         if (next?.cycle) {
-          const decisions = next.cycle.pass.decisions;
-          review = {
-            ...review,
-            reviewed: Object.keys(decisions).filter(
-              (id) => decisions[id].status === "reviewed",
-            ),
-            deferred: Object.keys(decisions).filter(
-              (id) => decisions[id].status === "deferred",
-            ),
-            deferNotes: Object.fromEntries(
-              Object.entries(decisions)
-                .filter(([, d]) => d.status === "deferred" && d.note)
-                .map(([id, d]) => [id, d.note!]),
-            ),
-            checks: next.cycle.pass.checks,
-          };
-          if (samePass)
-            review = {
-              ...review,
-              activeId: previous.review.activeId,
-              query: previous.review.query,
-              filter: previous.review.filter,
-              revisit: previous.review.revisit,
-              pathFilter: previous.review.pathFilter,
-              changeFilter: previous.review.changeFilter,
-              feedbackOnly: previous.review.feedbackOnly,
-            };
+          const { decisions, checks } = next.cycle.pass;
+          const reviewed: string[] = [], deferred: string[] = [];
+          const deferNotes: Record<string, string> = {};
+          for (const [id, { status, note }] of Object.entries(decisions)) {
+            if (status === "reviewed") reviewed.push(id);
+            if (status === "deferred") {
+              deferred.push(id);
+              if (note) deferNotes[id] = note;
+            }
+          }
+          if (samePass && review !== previous.review) {
+            // Preserve active filters when the reading path itself changes.
+            const { groupId, view } = review;
+            review = { ...review, ...locationOf(previous.review), groupId, view };
+          }
+          review = { ...review, reviewed, deferred, deferNotes, checks };
         }
         if (
           (fromDemo &&
@@ -359,20 +345,25 @@ export function useReview() {
     document.documentElement.dataset.theme = theme;
     try {
       localStorage.setItem("ordiff.appearance", theme);
+    } catch {
+      setStorageAvailable(false);
+    }
+  }, [theme]);
+  useEffect(() => {
+    // Decisions and checks are restored from the pass. The sample is local.
+    const { workspace, review, mode } = session;
+    const { version, view, groupId, activeId, notes } = review;
+    try {
       localStorage.setItem(
-        keyFor(session.workspace, session.mode === "demo"),
-        JSON.stringify({
-          ...session.review,
-          deferNotes: session.workspace?.cycle
-            ? undefined
-            : session.review.deferNotes,
-          theme,
-        }),
+        keyFor(workspace, mode === "demo"),
+        JSON.stringify(workspace?.cycle
+          ? { version, view, groupId, activeId, notes, theme }
+          : { ...review, theme }),
       );
     } catch {
       setStorageAvailable(false);
     }
-  }, [session, theme]);
+  }, [session.review, session.workspace, session.mode, theme]);
   useEffect(() => {
     let active = true,
       pending = false,
@@ -559,18 +550,15 @@ export function useReview() {
           current.current.workspace.cycle.pass.checksRevision || 0,
       }).catch((error) => announce(messageOf(error)));
     }
-    setSession((previous) => {
-      const nextModel = previous.model;
-      return {
-        ...previous,
-        undo: action.type === "set-reviewed" ? null : previous.undo,
-        review: normalize(
-          nextModel,
-          nextModel.reduceReview(previous.review, action),
-        ),
-      };
-    });
+    applyAction(action);
   }
+  const applyAction = useCallback((action: ReviewAction) => {
+    setSession((previous) => ({
+      ...previous,
+      undo: action.type === "set-reviewed" ? null : previous.undo,
+      review: normalize(previous.model, previous.model.reduceReview(previous.review, action)),
+    }));
+  }, []);
   function decideAndContinue(kind: "reviewed" | "deferred", note = "") {
     const { review, workspace } = current.current;
     const active = model.getActiveSection(review);
@@ -585,17 +573,6 @@ export function useReview() {
     const changed =
       previousStatus !== kind || (kind === "deferred" && previousNote !== note);
     if (changed) persistDecision(id, kind, undefined, note);
-    const {
-      view,
-      groupId,
-      activeId,
-      query,
-      filter,
-      revisit,
-      pathFilter,
-      changeFilter,
-      feedbackOnly,
-    } = review;
     const undo: Session["undo"] = changed
       ? {
           id,
@@ -605,17 +582,7 @@ export function useReview() {
           expiresAt: Date.now() + 6000,
           decisionRevision:
             (workspace?.cycle?.pass.decisions[id]?.revision || 0) + 1,
-          location: {
-            view,
-            groupId,
-            activeId,
-            query,
-            filter,
-            revisit,
-            pathFilter,
-            changeFilter,
-            feedbackOnly,
-          },
+          location: locationOf(review),
         }
       : null;
     setSession((previous) => {
@@ -646,20 +613,13 @@ export function useReview() {
             },
       );
       // An agent can replace the reading path while Undo is available.
+      const groupId = model.groupById[location.groupId || ""]?.id ?? model.groups[0]?.id ?? null;
       let restored = model.reduceReview(
-        { ...review, ...location },
+        { ...review, ...location, groupId },
         { type: "section", id },
       );
       if (!model.getActiveSection(restored))
-        restored = {
-          ...restored,
-          view: "all",
-          query: "",
-          filter: "all",
-          pathFilter: "",
-          changeFilter: "",
-          feedbackOnly: false,
-        };
+        restored = { ...restored, ...noFilters, view: "all" };
       return {
         ...previous,
         undo: null,
@@ -667,35 +627,34 @@ export function useReview() {
       };
     });
   }
-  async function connectRepository(
-    path: string,
-    observedActivityId?: string | null,
-    comparisonId?: string,
-  ): Promise<boolean> {
+  async function changeWorkspace(
+    endpoint: "repository" | "recent-repositories/remove" | "refresh" | "disconnect",
+    body: object,
+  ) {
     if (busyRef.current) return false;
     busyRef.current = true;
     setBusy(true);
     const started = ++generation.current;
     try {
-      const data = await api("repository", {
-        path: path.trim(),
-        observedActivityId,
-        comparisonId,
+      if (endpoint === "disconnect" && session.mode !== "git") {
+        applyWorkspace(null);
+        return true;
+      }
+      const data = await api(endpoint, body);
+      if (endpoint === "disconnect") data.workspace = null;
+      const changed = current.current.workspace?.version !== data.workspace?.version;
+      const accepted = receive(data, started, {
+        registryOnly: endpoint === "recent-repositories/remove",
       });
-      return receive(data, started);
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }
-  async function removeRecentRepository(path: string): Promise<boolean> {
-    if (busyRef.current) return false;
-    busyRef.current = true;
-    setBusy(true);
-    const started = ++generation.current;
-    try {
-      const data = await api("recent-repositories/remove", { path });
-      return receive(data, started, { registryOnly: true });
+      if (accepted && endpoint === "refresh")
+        announce(changed
+          ? "Diff updated. Review progress starts fresh for these changes."
+          : "You’re looking at the latest working changes.");
+      return accepted;
+    } catch (error) {
+      if (endpoint === "repository" || endpoint === "recent-repositories/remove") throw error;
+      announce(messageOf(error));
+      return false;
     } finally {
       busyRef.current = false;
       setBusy(false);
@@ -720,50 +679,10 @@ export function useReview() {
       );
       return;
     }
-    busyRef.current = true;
-    setBusy(true);
-    const started = ++generation.current;
-    try {
-      const data = await api("refresh", {
-        repositoryId: session.workspace?.repositoryId,
-        comparisonId: session.workspace?.comparisonId,
-      });
-      const changed =
-        current.current.workspace?.version !== data.workspace?.version;
-      if (!receive(data, started)) return;
-      announce(
-        changed
-          ? "Diff updated. Review progress starts fresh for these changes."
-          : "You’re looking at the latest working changes.",
-      );
-    } catch (error) {
-      announce(messageOf(error));
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
-  }
-  async function disconnect(): Promise<boolean> {
-    if (busyRef.current) return false;
-    busyRef.current = true;
-    setBusy(true);
-    const started = ++generation.current;
-    try {
-      if (session.mode === "git") {
-        const data = await api("disconnect", {
-          repositoryId: session.workspace?.repositoryId,
-        });
-        return receive({ ...data, workspace: null }, started);
-      }
-      applyWorkspace(null);
-      return true;
-    } catch (error) {
-      announce(messageOf(error));
-      return false;
-    } finally {
-      busyRef.current = false;
-      setBusy(false);
-    }
+    await changeWorkspace("refresh", {
+      repositoryId: session.workspace?.repositoryId,
+      comparisonId: session.workspace?.comparisonId,
+    });
   }
   function startDemo() {
     generation.current++;
@@ -785,28 +704,12 @@ export function useReview() {
   }
   function browse(reviewed: boolean) {
     setSession((previous) => {
-      const nextModel = previous.model;
-      const activeId =
-        (reviewed
-          ? nextModel.sections[0]
-          : nextModel.sections.find(
-              (section) => !previous.review.reviewed.includes(section.id),
-            )
-        )?.id || null;
-      return {
-        ...previous,
-        review: {
-          ...previous.review,
-          view: "all",
-          filter: reviewed ? "reviewed" : "unreviewed",
-          pathFilter: "",
-          changeFilter: "",
-          feedbackOnly: false,
-          revisit: true,
-          query: "",
-          activeId,
-        },
+      const next: ReviewState = {
+        ...previous.review, ...noFilters, view: "all", revisit: true,
+        filter: reviewed ? "reviewed" : "unreviewed", activeId: null,
       };
+      next.activeId = previous.model.getVisibleSections(next)[0]?.id ?? null;
+      return { ...previous, review: next };
     });
   }
   function restart() {
@@ -823,26 +726,12 @@ export function useReview() {
     }));
   }
   function clearFilters() {
-    setSession((previous) => {
-      const nextModel = previous.model;
-      return {
-        ...previous,
-        review: normalize(
-          nextModel,
-          nextModel.reduceReview(
-            {
-              ...previous.review,
-              query: "",
-              filter: "all",
-              pathFilter: "",
-              changeFilter: "",
-              feedbackOnly: false,
-            },
-            { type: "view", view: "all" },
-          ),
-        ),
-      };
-    });
+    setSession((previous) => ({
+      ...previous,
+      review: previous.model.reduceReview(
+        { ...previous.review, ...noFilters }, { type: "view", view: "all" },
+      ),
+    }));
   }
   const requestGeneration = generation.current;
   function applyReviewResult(next: Workspace | null, version: number) {
@@ -886,11 +775,14 @@ export function useReview() {
     applyWorkspace: applyReviewResult,
     canUndo: !!session.undo,
     undoLastMark,
-    connectRepository,
-    removeRecentRepository,
+    navigate: applyAction,
+    connectRepository: (path: string, observedActivityId?: string | null, comparisonId?: string) =>
+      changeWorkspace("repository", { path: path.trim(), observedActivityId, comparisonId }),
+    removeRecentRepository: (path: string) =>
+      changeWorkspace("recent-repositories/remove", { path }),
     retryScan,
     refreshDiff,
-    disconnect,
+    disconnect: () => changeWorkspace("disconnect", { repositoryId: session.workspace?.repositoryId }),
     startDemo,
     browse,
     restart,

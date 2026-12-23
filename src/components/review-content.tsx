@@ -411,12 +411,8 @@ export function ReviewFooter({
   const deferNote = draftReason ?? state.deferNotes?.[section.id] ?? "";
   const guided =
     state.view === "behavior" && !state.query.trim() && !!model.groups.length;
-  const order = model.navigationOrder(state);
-  const index = order.indexOf(state.activeId || "");
-  const localIndex = visible.findIndex(
-    (section) => section.id === state.activeId,
-  );
-  const reviewed = state.reviewed.includes(section.id);
+  const { order, index, localIndex } = model.navigation(state);
+  const reviewed = model.reviewedSet(state).has(section.id);
   return (
     <footer
       id="review-controls"

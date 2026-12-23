@@ -335,9 +335,8 @@ function ReviewSummary({
   buildPrompt: () => void;
 }) {
   const progress = review.model.getProgress(review.state);
-  const unassigned = review.model.sections.filter(
-    (section) => !section.group && !review.state.reviewed.includes(section.id),
-  ).length;
+  const done = review.model.reviewedSet(review.state);
+  const unassigned = review.model.ungrouped.filter(s => !done.has(s.id)).length;
   return (
     <>
       <h2 id="summary-title">

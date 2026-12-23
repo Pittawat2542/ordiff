@@ -190,10 +190,10 @@ export function App() {
     setPromptOpen(false);
     setDialog(kind);
   }
-  function navigate(action: ReviewAction) {
+  const navigate = useCallback((action: ReviewAction) => {
     closeDialogs();
-    review.dispatch(action);
-  }
+    review.navigate(action);
+  }, [review.navigate]);
   function restart() {
     review.restart();
     setDetailsOpen(false);
