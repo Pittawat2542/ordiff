@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.5.1 — 2026-12-23
+
+- Open large changes faster with batched Git reads. In a [local benchmark](docs/development.md#performance-budgets), capturing 500 files took 328 ms, down from 4.65 seconds. Packaged JavaScript shrank by 52%.
+- Reuse unchanged diff rows and search indexes when navigating, editing feedback and saving decisions. Load pages of source without copying the full snapshot.
+- Keep search hits visible when switching sections or refining a query. Avoid scroll jumps between split panes with different line lengths.
+- Show both sides of file and symlink swaps and handle directories replaced by files.
+- Keep the saved review plan intact when a write fails. Preserve access to updated behaviors after Undo.
+
+Before upgrading, [back up reviews and drafts](docs/desktop.md#upgrade-from-040-and-roll-back). Restart MCP adapters and reload browser tabs after updating. The storage format and MCP inputs are unchanged from 0.5.0.
+
 ## 0.5.0 — 2026-12-12
 
 ### Changes

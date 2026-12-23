@@ -1,6 +1,6 @@
 # Ordiff on macOS
 
-Ordiff requires Apple Silicon, macOS 14 or later and Git on the system path. The [0.5.0 ZIP](https://github.com/Pittawat2542/ordiff/releases/tag/v0.5.0) and local builds use ad-hoc signatures without Apple notarization. Gatekeeper may block the download. Updates are manual. **[Back up existing reviews](#upgrade-from-040-and-roll-back) before replacing or opening a new version.**
+Ordiff requires Apple Silicon, macOS 14 or later and Git on the system path. The [0.5.1 ZIP](https://github.com/Pittawat2542/ordiff/releases/tag/v0.5.1) and local builds use ad-hoc signatures without Apple notarization. Gatekeeper may block the download. Updates are manual. **[Back up existing reviews](#upgrade-from-040-and-roll-back) before replacing or opening a new version.**
 
 ## Build and install
 

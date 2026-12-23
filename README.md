@@ -8,7 +8,7 @@ Review related Git changes across code, tests and docs. Group sections by behavi
 
 ### macOS desktop app
 
-[Download Ordiff 0.5.0](https://github.com/Pittawat2542/ordiff/releases/tag/v0.5.0) for Apple Silicon, macOS 14 or later and Git. The ZIP has an ad-hoc signature and no Apple notarization. If Gatekeeper blocks it, [build and install from source](docs/desktop.md#build-and-install).
+[Download Ordiff 0.5.1](https://github.com/Pittawat2542/ordiff/releases/tag/v0.5.1) for Apple Silicon, macOS 14 or later and Git. The ZIP has an ad-hoc signature and no Apple notarization. If Gatekeeper blocks it, [build and install from source](docs/desktop.md#build-and-install).
 
 Updates are manual. Before replacing an installed app, read the [release notes](CHANGELOG.md) and [back up your reviews and drafts](docs/desktop.md#upgrade-from-040-and-roll-back).
 
