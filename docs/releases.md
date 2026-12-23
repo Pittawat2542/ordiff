@@ -1,50 +1,57 @@
 # Preparing an Ordiff release
 
-[Ordiff 0.5.0](https://github.com/Pittawat2542/ordiff/releases/tag/v0.5.0) continues the 0.x series with a source release and an ad-hoc signed Apple Silicon ZIP. Keep builds local until a maintainer authorizes distribution. The [candidate checklist](#candidate-checklist) applies to source builds and Apple Silicon packages. Record the commit, lockfiles, host, results and outstanding checks with the release notes.
+Keep builds local until a maintainer approves distribution. Record the commit, lockfiles, host, results and outstanding checks in the release notes.
 
 ## Compatibility policy
 
-Ordiff uses `MAJOR.MINOR.PATCH` and annotated `vMAJOR.MINOR.PATCH` tags. During 0.x a minor release may change storage or MCP. Starting at 1.0, patch releases fix bugs and minor releases may add optional MCP fields or tools. Removing a supported tool, changing required inputs or their meaning, or dropping a supported upgrade path requires a major release and migration instructions.
+Use `MAJOR.MINOR.PATCH` and annotated `vMAJOR.MINOR.PATCH` tags. During 0.x, minor releases may change storage or MCP. From 1.0, patches fix bugs and minor versions may add optional fields or tools. Removing a supported tool or upgrade path, or changing required inputs or their meaning, requires a major release and migration instructions.
 
-- The supported integration is the [local stdio MCP interface](mcp.md). Treat identifiers as opaque. Never compute them from paths or assume two versions of Git capture will produce identical IDs. Existing published batch IDs remain usable until revoked or the checkout's review data is deleted.
-- Upgrade from 0.4.0 in place with a stopped backend and a complete [data backup](desktop.md#upgrade-from-040-and-roll-back). Preserve the app identifier, WebKit store identifier, port and data root. A new storage format needs its own version, an upgrade fixture and a recovery procedure. Newer, unsupported schemas must remain untouched.
-- The React UI and HTTP backend ship together. The HTTP routes are local implementation details. Reload old tabs after upgrading. In particular, publishing now requires the exact preview digest. A client sending only comment IDs and a general-instructions flag receives a conflict.
-- Use a matching backup for a downgrade. Older builds can misinterpret newer diffs even when the files have the same schema number.
+- Keep [stdio MCP](mcp.md) identifiers opaque. Capture IDs can change between versions. Published batch IDs remain valid until revocation or checkout data deletion.
+- Ship the UI and local HTTP backend together. Reload older tabs after upgrades. Publishing without the exact preview digest returns a conflict.
+- [Stop writers and back up before upgrading from 0.4.0](desktop.md#upgrade-from-040-and-roll-back). Preserve the app and WebKit store identifiers, port and data root. Downgrade with a matching backup even if schema numbers agree.
+- Version new storage formats and supply an upgrade fixture and recovery steps. Leave unsupported newer schemas untouched.
 
 ## Candidate checklist
 
-1. Review the diff and changelog. At the release commit, align `package.json`, both root versions in `package-lock.json`, the desktop package in `src-tauri/Cargo.toml` and `Cargo.lock`, `src-tauri/tauri.conf.json`, and the MCP server identity in `server/mcp.js`. Verify the README and the three screenshots against this UI. Leave the previous tag intact.
-2. Use a clean checkout and run `npm ci`, `npm test`, `npm run build`, `npm audit --omit=dev` and `npm audit`. The production build runs strict TypeScript checks. Investigate advisories, failed tests, large chunks and deprecations.
-3. Confirm [Verify Ordiff](../.github/workflows/verify.yml) is green on the candidate. Pull requests and main pushes run tests, type checking, production builds and npm audits on Linux, plus an ad-hoc build and bundle tests on an [ARM64 macOS runner](https://docs.github.com/en/actions/reference/runners/github-hosted-runners). CI has read-only repository access and no release credentials or upload step.
-4. On Apple Silicon, run `npm run desktop:build`, `npm run desktop:verify`, then `npm run desktop:benchmark`. Verification compares packaged resources to the checkout and current dist, stages an update in a temporary directory, checks signatures and exercises Git, MCP, offline handoffs, restart and shutdown. Always rebuild after source edits. Record [performance results](development.md#performance-budgets) on a quiet machine.
-5. Exercise the [native and accessibility checklist](desktop.md#manual-validation) in a disposable macOS account. Check a fresh install and a 0.4.0 upgrade with saved and unsent work. Record which checks need a person, actual hardware or credentials. Recheck any changed artifacts.
-6. Use the Developer ID and notarization process below for 1.0 distribution. The 0.5.0 download uses an ad-hoc signature and may be blocked by Gatekeeper. Keep the source build instructions available and disclose the signing status of the actual download.
+1. Review the diff, [changelog](../CHANGELOG.md), README and three screenshots. Align versions in `package.json`, both root entries in `package-lock.json`, the desktop entries in `src-tauri/{Cargo.toml,Cargo.lock,tauri.conf.json}` and the server identity in `server/mcp.js`.
+2. In a clean checkout, run `npm ci`, `npm test`, `npm run build`, `npm audit --omit=dev` and `npm audit`. Investigate failures, advisories, large chunks and deprecations. Require green [CI](../.github/workflows/verify.yml). Keep CI read-only and free of release credentials and uploads.
+3. On an idle Apple Silicon Mac, unset Apple signing and notarization variables. Run `npm run desktop:build`, `npm run desktop:verify` and `npm run desktop:benchmark` in order. Record [verification](development.md#verification) and [performance](development.md#performance-budgets) results. Rebuild after edits and repeat checks after any build or signature change.
+4. Complete [native and accessibility checks](desktop.md#manual-validation) in a disposable account. Test fresh installation and a 0.4.0 upgrade with saved and unsent work. Flag checks pending hardware, credentials or human review.
+5. Disclose the download’s signing status and link [source build instructions](desktop.md#build-and-install). For 1.0 distribution, use [Developer ID and notarization](#developer-id-and-notarization).
 
 ### 0.5.0 package verification
 
-Build from the tagged source with a clean npm configuration. The 0.5.0 build remapped the home and checkout paths using Rust's `--remap-path-prefix`. Before archiving, strip debug symbols only from the final app executable with `strip -S`, then reapply the ad-hoc signature to the app with `codesign --force --sign - --entitlements src-tauri/Entitlements.plist`. Keep compiler plugins unmodified. Rerun packaged verification and benchmarks, then archive with `ditto -c -k --sequesterRsrc --keepParent`. Verify the extracted app with `codesign --verify --deep --strict` and compare its contents with the tested bundle.
+[Ordiff 0.5.0](https://github.com/Pittawat2542/ordiff/releases/tag/v0.5.0) shipped source and an ad-hoc signed Apple Silicon ZIP. Gatekeeper may block it.
+
+On 2026-12-12, a clean install with Node 24.22.2 passed 141 core tests, 190 UI tests, strict type checks, production builds, both npm audits and three packaged tests. The extracted ZIP matched the tested app and passed strict signature verification. Warnings covered lazy PDF and ExcelJS chunks and deprecated `lodash.isequal` and `whatwg-encoding` dependencies.
+
+Chromium checks covered both themes, five viewport widths, image comparison, Git metadata and drafts. Targeted axe-core 4.14.1 scans found no outstanding automated WCAG A/AA violations. WebKit verified saved line comments, cross-tab preview conflicts, focus and text swapping. Automated tests covered publication and revocation. Interactive publication, native windows, VoiceOver, sleep/wake and process-group energy remained unverified.
+
+To reproduce the package, build the tag with clean npm settings and Rust’s `--remap-path-prefix` for home and checkout paths. Run `strip -S` only on the final app executable. Leave compiler plugins intact. Re-sign the app with `codesign --force --sign - --entitlements src-tauri/Entitlements.plist`. Repeat packaged verification and benchmarks. Archive with `ditto -c -k --sequesterRsrc --keepParent`, extract, verify with `codesign --verify --deep --strict` and compare against the tested bundle.
 
 ## Developer ID and notarization
 
-The default desktop build uses the ad-hoc identity `-`. For local verification, keep Apple signing and notarization variables unset. The [Tauri macOS signing guide](https://v2.tauri.app/distribute/sign/macos/) describes the certificate and keychain setup. Install the Developer ID Application certificate and private key in the signing Mac's keychain. Keep keys, profiles and credentials out of Git and CI logs.
+[Install the Developer ID Application certificate and private key](https://v2.tauri.app/distribute/sign/macos/) in the signing Mac’s keychain. Keep credentials, profiles and keys out of Git and logs. Substitute the exact Keychain identity below.
 
 ```sh
 security find-identity -v -p codesigning
-APPLE_SIGNING_IDENTITY='Developer ID Application: Organization (TEAMID)' npm run desktop:sign
+APPLE_SIGNING_IDENTITY='Developer ID Application: Organization (TEAMID)' \
+  npm run desktop:sign
 ```
 
-Use the exact identity shown by Keychain. The signing command supplies a hardened-runtime Tauri configuration, removes Apple credential variables from child processes and checks the authority, timestamp and runtime on the app and its bundled Node executable. It runs packaged verification. Check Node startup and the JIT entitlement on the signed build. Signing alone does not establish notarization.
+[The signing script](../scripts/desktop-sign.mjs) clears child Apple credentials, checks authority, secure timestamp and hardened runtime on the app and Node, then runs packaged verification. Check Node startup and its JIT entitlement separately.
 
-**External submission requires explicit approval.** Configure a local `notarytool` keychain profile named `ordiff-notary` using Apple's [notarization workflow](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow). After authorization, create a temporary archive of the signed app and submit it to Apple.
+**Obtain explicit approval before submitting to Apple.** Configure the local [notarytool profile](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow) as `ordiff-notary`. Submit a temporary ZIP of the signed app.
 
 ```sh
 app=src-tauri/target/release/bundle/macos/Ordiff.app
 stage="$(mktemp -d)"
 ditto -c -k --sequesterRsrc --keepParent "$app" "$stage/submission.zip"
-xcrun notarytool submit "$stage/submission.zip" --keychain-profile ordiff-notary --wait
+xcrun notarytool submit "$stage/submission.zip" \
+  --keychain-profile ordiff-notary --wait
 ```
 
-Proceed only on **Accepted**. Retrieve the submission log with `xcrun notarytool log` if rejected. Staple the ticket to the very same app, then check it again.
+On rejection, retrieve the log with `xcrun notarytool log`. Only after **Accepted**, staple and verify the same app.
 
 ```sh
 xcrun stapler staple "$app"
@@ -55,6 +62,6 @@ npm run desktop:verify
 
 ## Release after approval
 
-Create a fresh ZIP **after** stapling. Archive with `ditto -c -k --sequesterRsrc --keepParent`, calculate the SHA-256 with `shasum -a 256` and verify an extracted copy with `codesign --verify --deep --strict` and `xcrun stapler validate`. Test first launch of the downloaded artifact under Gatekeeper in a fresh account. A build or signature change invalidates previous verification.
-
-Obtain explicit approval for the release commit, annotated tag, push and external uploads. Attach the verified ZIP, checksum, upgrade guidance, limitations and validation record to the matching release. Confirm the public tag, assets and hashes. If a published artifact is defective, document the affected version, direct users to the matching backup and issue a new patch without rewriting the old tag.
+1. After stapling, create a fresh ZIP with `ditto -c -k --sequesterRsrc --keepParent`. Hash it with `shasum -a 256`. Check the extracted app with `codesign --verify --deep --strict` and `xcrun stapler validate`. Test Gatekeeper on first launch of the download in a fresh account.
+2. **Obtain explicit approval for the release commit, annotated tag, push and external uploads.** Attach the verified ZIP, checksum, upgrade instructions, limitations and validation record. Confirm the public tag, assets and hashes.
+3. For defects, document the affected version, direct users to the matching backup and issue a patch. Never rewrite a published tag.

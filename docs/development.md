@@ -1,21 +1,14 @@
 # Developing Ordiff
 
-Ordiff uses React, TypeScript, Vite, Tailwind CSS, and locally owned shadcn/ui controls. The Git API and MCP server are Node.js modules.
+Ordiff uses React, TypeScript, Vite and Tailwind CSS. The browser and Mac app share a local Node.js backend. Use the [MCP tools](mcp.md) for integrations. The UI and HTTP routes ship together and can change together.
 
 ## Run the workspace
 
-Install Node.js 22.13 or later and Git. From the checkout root, run the following commands.
-
-```sh
-npm ci
-npm run dev
-```
-
-Open [the workspace](http://127.0.0.1:5173) and [try a sample review](../README.md#try-a-review-without-a-repository). Vite serves the UI and API together. Stop it with Ctrl+C before switching to `npm run build` followed by `npm run preview`. Both servers require port 5173 and share the checkout’s `.ordiff/` directory. If the backend reports `DATA_LOCKED`, close the other process using that directory before retrying.
+Follow the [browser setup](../README.md#browser-development) and [try the sample review](../README.md#try-a-review-without-a-repository). Vite serves the UI and API on port 5173. To test a production build, stop the dev server with Ctrl+C and run `npm run build && npm run preview`. Both use this checkout’s `.ordiff/` directory.
 
 ### Test with isolated data
 
-Use the production bundle and a temporary data directory to test imports, cleanup or recovery. In a POSIX shell, run the following commands.
+For import, cleanup and recovery tests, build the UI and start the backend on a free port with a temporary data directory.
 
 ```sh
 npm run build &&
@@ -24,143 +17,122 @@ npm run build &&
   ORDIFF_DATA_DIR="$data_dir" ORDIFF_PORT=0 node server/desktop.js
 ```
 
-Keep stdin open. Open the `url` from the server’s JSON output in a fresh browser profile and use a disposable Git checkout. Port `0` lets the OS pick a free port. Stop with Ctrl+C. The printed directory retains test snapshots and feedback until removed.
-
-Keep `ORDIFF_DATA_DIR` set for this command. Without it, `server/desktop.js` uses the desktop app’s data directory. Vite always uses `.ordiff/` in this checkout.
+**Keep `ORDIFF_DATA_DIR` set.** Otherwise the backend opens your desktop data. Keep stdin open, load the printed `url` in a fresh browser profile and use a disposable Git checkout. Ctrl+C stops the server. The printed directory retains test data until you remove it.
 
 ### Dependency updates
 
-CI and desktop preparation use `package-lock.json`. Keep the pnpm lockfile and overrides in sync for contributors using pnpm. ExcelJS uses the browser build in its worker. Its Node dependencies have scoped overrides for glob, unzipper and uuid. Recheck real XLSX parsing and both lockfiles when updating them.
+Run `npm ci` before packaging. Keep both lockfiles and the ExcelJS overrides for glob, unzipper and uuid in sync. Test real XLSX files after updates.
+
+[Desktop preparation](../scripts/desktop-prepare.mjs) bundles selected server exports from the installed packages. Update its entry list when server imports change. Vite writes dependency licenses to `runtime/node_modules/LICENSE.md`.
 
 ## Source layout
 
-| Location                                   | Responsibility                                                                                          |
-| ------------------------------------------ | ------------------------------------------------------------------------------------------------------- |
-| `src/routes.ts`                            | Loads the standalone text utility or the review workspace on demand                                     |
-| `src/App.tsx`                              | Workspace composition, dialogs, keyboard shortcuts, and drawer focus                                    |
-| `src/hooks/use-review.ts`                  | Workspace requests, revision subscriptions, browser persistence, explicit review decisions, advancement, and Undo |
-| `src/review.ts`                            | Dataset-independent review state, navigation, search, filtering, and progress                           |
-| `src/feedback.ts`, `src/prompt.ts`          | Feedback state, captured references, legacy-note import, and deterministic selected-prompt generation  |
-| `src/hooks/use-feedback.ts`                | Comparison-scoped autosave, draft recovery, reset handling, and sample feedback                          |
-| `src/sample-data.ts`                       | The built-in example review; separate from repository parsing and the review model                      |
-| `src/types.ts`                             | Frontend data contracts                                                                                 |
-| `src/diff-view.tsx`                        | Unified diff, preview tabs, and original/working comparison panes                                       |
-| `src/lib/diff-lines.ts`, `src/hooks/use-line-gutter.ts` | Source coordinates, search windows, comment counts, and keyboard selection                |
-| `src/lib/diff.ts`, `src/lib/highlight.ts`  | Change counts and language-aware highlighting                                                           |
-| `src/components/`                          | Navigation, review content, footer, dialogs, and file viewers                                           |
-| `src/components/ui/`                       | Shared button, input, and textarea controls                                                             |
-| `src/style.css`, `src/preview.css`, `src/feedback.css` | App themes, layout, accessibility, previews, feedback panels, and prompt builder                              |
-| `server/git.js`                            | Read-only Git snapshots and independently identified hunks                                              |
-| `server/files.js`, `server/word-worker.js` | Snapshot-authorized file access, Markdown images, and DOC text extraction                               |
-| `server/workspace.js`                      | Serialized repository and plan operations, validation, and disk persistence                             |
-| `server/api.js`                            | Loopback HTTP interface shared by development and production preview                                    |
-| `server/mcp.js`, `server/schema.js`        | Stdio tools and review-plan schema                                                                      |
-| `server/review-store.js`, `server/cycle-api.js` | Durable review operations and snapshot-scoped HTTP routes |
-| `shared/prompt.js`, `shared/contracts.js` | Preview rendering, approval digest and validation |
-| `server/handoff-queue.js`, `server/data-lock.js` | Offline SQLite deliveries and backend ownership |
+| Area | Start here |
+| --- | --- |
+| Routes, shortcuts and focus | [routes.ts](../src/routes.ts), [App.tsx](../src/App.tsx), [components](../src/components/) |
+| Navigation, filters, progress and Undo | [review.ts](../src/review.ts), [use-review.ts](../src/hooks/use-review.ts) |
+| Comments, autosave and prompt approval | [feedback.ts](../src/feedback.ts), [use-feedback.ts](../src/hooks/use-feedback.ts), [shared/prompt.js](../shared/prompt.js) |
+| Diffs, previews and line selection | [diff-view.tsx](../src/diff-view.tsx), [diff-text.tsx](../src/components/diff-text.tsx), [use-line-gutter.ts](../src/hooks/use-line-gutter.ts) |
+| Git capture and source access | [git.js](../server/git.js), [files.js](../server/files.js), [source-lines.js](../server/source-lines.js) |
+| HTTP routes and validation | [api.js](../server/api.js), [cycle-api.js](../server/cycle-api.js), [contracts.js](../shared/contracts.js) |
+| Checkout selection, persistence and locking | [workspace.js](../server/workspace.js), [review-store.js](../server/review-store.js), [data-lock.js](../server/data-lock.js) |
+| MCP, plan schemas and offline delivery | [mcp.js](../server/mcp.js), [schema.js](../server/schema.js), [handoff-queue.js](../server/handoff-queue.js) |
 
 ## Rendering
 
-Source diffs use Lowlight grammars, with original and working streams highlighted independently so multiline syntax does not leak between revisions. Markdown uses react-markdown and remark-gfm; raw HTML is omitted, relative images are authorized through the local API, and external images do not load automatically.
+Keep the two revisions independent. A failure or retry in one pane must preserve the other pane’s content, zoom, page and worksheet.
 
-PDFs use react-pdf and PDF.js. Vite bundles the matching worker and serves cMaps, standard fonts, and WebAssembly assets locally. Keep these assets aligned with the installed PDF.js version. The viewer disables document-level Suspense so its binary input stays mounted during loading; callbacks handle errors and password-protected files.
+- Highlight each side separately with Lowlight to preserve multiline syntax. Whitespace hiding affects display only. Diff pages show up to 500 rows, full-file pages 200 lines. Search navigates up to 20,000 matches per section and highlights 128 at once.
+- Render Markdown without raw HTML. Load only referenced repository images through the local API. Keep the PDF.js worker, cMaps, fonts and WebAssembly assets aligned with the installed version.
+- DOCX and XLSX share one parser module between the worker and main-thread fallback. Disable external files and embedded style maps in Mammoth. Sanitize HTML with the browser Sanitizer API or DOMPurify. Keep only supported embedded raster images. A separate bounded Node worker extracts legacy DOC text.
 
-DOCX conversion uses Mammoth, with embedded style maps and external-file access disabled. The resulting HTML passes through the browser Sanitizer API where available, with DOMPurify as a fallback. Only supported embedded raster images are retained. XLSX uses ExcelJS, CSV uses Papa Parse, and DOC text uses word-extractor. DOCX and XLSX parsing run in browser workers; DOC extraction runs in a bounded Node worker. Parsers and PDF rendering load on demand. Images and audio/video use native browser rendering.
-
-Comparison panes load and retry independently. Preserve those boundaries when changing viewers so a failed revision does not replace the other pane's contents or controls.
+See [preview formats and limits](../README.md#preview-files).
 
 ## Local interfaces and persistence
 
-The workspace API publishes typed SSE events with a monotonic revision per service session and resource identity. The detector checks Git metadata while clients are subscribed, normally every five seconds. It captures changes on a new signature and periodically verifies unchanged signatures. A scan failure emits one unnumbered `scan-failed` event per outage. Clients can still refresh manually. Candidate snapshots await activation. Clients reload durable state on reconnect.
+Keep the service on loopback and enforce same-origin checks. Writes use resource IDs and expected revisions. Handle conflicts (409), evicted source (410), size limits (413) and invalid comparisons (422).
 
-Cycle writes carry a `clientMutationId`. The writing client uses the matching POST response for the next revision. Other subscribers and clients with missing events reload the workspace. A client that sends a matching `knownSnapshotId` receives `reviewUpdate` and reuses its immutable sections and files. Older clients and changed snapshots receive a complete `workspace`.
+| Interface | Contract |
+| --- | --- |
+| `GET /api/events` | Server-sent events identify the resource and revision within a backend session. Reload durable state on reconnect or missed revisions. |
+| `POST /api/cycle` | Match the response to `clientMutationId`. A matching `knownSnapshotId` returns `reviewUpdate` with reusable source. Other clients receive a full `workspace`. |
+| `GET /api/directories` | Accepts `path` (default `~`) and `showHidden=true`. Returns the canonical path, parent, home, breadcrumbs and one sorted level of folders including directory symlinks. No Git scan or selection change. |
+| `POST /api/recent-repositories/remove` | Accepts `{ path }`. Hides the checkout and preserves its active review. `recentRepositories` holds ten canonical roots. The separate `repositories` registry tracks comparisons and unread activity. |
+| `GET /api/file` | Requires an authorized `sectionId`, exact `version` and `side`. Use `format=text` for DOC and `resource` for a referenced Markdown image. |
 
-`server/review-store.js` owns snapshots, comparison-scoped passes, comments, batches, reports, and plan revisions. `server/cycle-api.js` exposes resource endpoints and the transitional `/api/cycle` adapter. `shared/contracts.js` supplies Zod validation and inferred frontend types. Snapshot capture and Git resolution stay in `server/git.js`; source serving stays in `server/files.js`. The standalone text utility sends no text to these endpoints.
+While clients subscribe, the detector normally checks Git every five seconds. It captures changed signatures and periodically verifies unchanged ones. Each outage emits one `scan-failed` notice. Manual refresh remains available. Background captures never advance the active pass.
 
-The shared repository chooser is in `src/components/repository-chooser.tsx`. Full workspace responses and mutation responses include `recentRepositories: { name, path }[]`. The `recentRepositories` list holds up to ten canonical roots. Explicit opens update recency and restoration preserves the order. The separate `repositories` registry backs the switcher and tracks each checkout’s comparison and unread activity. Removing a recent entry hides it in the registry and preserves its review data. Legacy state seeds history from an accessible active repository. `POST /api/recent-repositories/remove` accepts `{ path }`, persists removal, and publishes a revision without changing the active review or plan. Client history updates use the same request-generation guard as workspace selection.
-
-`GET /api/directories?path=…&showHidden=true` returns `{ path, parentPath, homePath, breadcrumbs, directories }`. Breadcrumbs and directories contain `{ name, path }`; paths are absolute, and `parentPath` is null at the filesystem root. The endpoint reads one directory level, sorts folders by name, includes directory symlinks, and omits hidden folders unless requested. An omitted path uses the home directory; `~` and `~/…` are supported. Directory requests use the same loopback and same-origin checks as repository requests, never invoke Git, and never change workspace state. The chooser cancels superseded requests and falls back home if its initial folder is inaccessible.
-
-Desktop browsing invokes the Rust `pick_repository_directory` command through `@tauri-apps/api/core`. Its explicit capability grants only that command to the main window at `http://127.0.0.1:47831/`; the command also validates the window and origin, permits only one native picker at a time, and returns one path or null on cancellation. The text-diff window has no picker capability. The selected directory then uses the existing HTTP repository connection flow. No JavaScript filesystem or shell permissions are granted.
-
-File requests identify an authorized `sectionId`, exact `version`, and `side` (`before` or `after`). DOC text uses `format=text`; Markdown images use `resource` and must be referenced by that document. Original bytes come from the snapshot's Git blobs; working bytes must match the snapshot's hashes. Requests reject stale versions, changed bytes, symlink targets, paths outside the repository, and cross-origin access. File responses use attachment, no-store, and sandbox headers.
+Read original bytes from Git blobs and verify working bytes against the captured hash. Reject stale versions, symlink targets and paths outside the checkout. Retain attachment, no-store and sandbox headers. The [native folder picker](desktop.md#lifecycle-and-storage) grants no general filesystem or shell access.
 
 ## Snapshot and feedback contracts
 
-- Snapshot files record Git modes. A section with a nonstandard mode carries `modes.before` and `modes.after` (null for an absent side). `100644` denotes a regular file, `100755` an executable and `120000` a symlink. Capture reads a symlink's own target text, including for a dangling link. Link changes never enable document previews of the referenced file. Mode and type participate in identity and pass matching even when a content hunk also changes.
-- A source row with `noNewline: true` lacks its final newline on the side identified by its coordinates. A context row applies to both sides. Markers consume no source line numbers. Retained 0.4.0 text can supply missing markers in memory without invalidating stored anchors. A subsequent capture can produce new IDs for corrected diffs. Missing modes and omitted link targets require fresh Git data.
-- Only the active snapshot of a comparison receives its current pass. A capture response for another version can carry `cycle.pass: null`. Use the pass ID and expected decision revision from the displayed workspace. Background scans, retries and agent reads do not activate a new pass.
-- The UI calls `publicationInput` from `shared/prompt.js` on the displayed selection. Both `POST /api/feedback-batches` and the `batch.publish` cycle action require `commentIds`, `includeGeneral` and `previewDigest`. SHA-256 covers the repository, comparison, reset generation, pass, snapshot, selected records with revisions, included instructions with revision and rendered Markdown. The server reconstructs this selection inside the serialized write. A stale or absent digest returns 409. Fetch fresh feedback, show the preview and require another user action. Never retry approval against newer text automatically.
-- A successful publication persists the immutable selection before exposing it to readers. Revocation removes future access and the handoff in the UI. The digest detects stale approval. It provides no authentication. Keep the service on loopback. External integrations should use the [MCP tools](mcp.md).
+- Git mode and type affect section identity and pass matching. Capture symlink targets as text. `noNewline` belongs to the preceding row and consumes no line number. Recover missing markers from retained 0.4.0 text when possible. Rescan for missing modes or link targets.
+- Only the active snapshot receives its comparison’s current pass. Other captures may return `cycle.pass: null`. Use the displayed pass ID and expected decision revision. Line references preserve the side, inclusive coordinates and original quote after reassignment.
+- Call [publicationInput](../shared/prompt.js) on the displayed preview. Both `POST /api/feedback-batches` and `batch.publish` require `commentIds`, `includeGeneral` and `previewDigest`. The digest covers the checkout, comparison, reset, pass, snapshot, selected records, included instructions, revisions and rendered Markdown.
+- The server rebuilds the selection during the serialized write. On a missing or stale digest (409), show a fresh preview and require approval again. Never retry approval automatically. The digest detects stale content and provides no authentication. Readers see the immutable batch only after persistence.
 
 ## Review storage and recovery
 
-`workspace.json` (schema 2) records the checkout registry, last selection and unread activity. Each worktree has its own `reviews/<path hash>/metadata.json` (schema 1) and `snapshots/`. Source text in `reviews/blobs/` can be shared across checkouts. Offline adapters write to `handoffs/inbox.sqlite`. One backend owns the data root. Unsupported schema versions are rejected. Opening a pre-schema workspace creates a separate `workspace.json.v1.backup` when migrating its active checkout.
+One backend owns each [data directory](../README.md#local-state). For `DATA_LOCKED`, stop the other process. Before a backup, stop Ordiff and its adapters. Preserve the whole directory and the original browser or WebKit profile. [Restore with the matching app version](desktop.md#upgrade-from-040-and-roll-back).
 
-Capture and review writes use private copies of mutable records. The store writes source first, then atomically replaces review metadata. If activation stops before the workspace index is replaced, startup uses the committed active pass and its snapshot together and repairs the stale index. The 0.4.0 fixture in `tests/fixtures/v0.4.0-review.json` contains the index, review metadata, snapshot and source from tag `v0.4.0`. `tests/workspace-recovery.test.js` rebinds its temporary checkout, checks decisions, deferred note, comments and an immutable batch, writes and reopens it. No previous binary or network access is required.
+| Location | Contents |
+| --- | --- |
+| `workspace.json` (schema 2) | Checkout registry, last selection and unread activity. Migration saves older unversioned state as `workspace.json.v1.backup`. |
+| `reviews/<path hash>/` | Per-worktree `metadata.json` (schema 1) and immutable `snapshots/` |
+| `reviews/blobs/` | Source shared across checkouts |
+| `handoffs/inbox.sqlite` | Queued deliveries while the app is closed |
+| Browser or WebView profile | Navigation, appearance and pending drafts |
 
-Retention targets ten snapshots per repository, subject to pins, a 512 MiB shared source budget, 64 MiB full text per snapshot and 2 MiB text per revision. Captures get a renewable 30-minute lease. The budget estimates serialized snapshot bytes, so disk usage can differ. Review records, captured quotes and published batches survive source eviction.
+Writes persist source before atomically replacing review metadata. After an interruption, startup restores the committed pass and snapshot together and repairs the workspace index. Unsupported schemas remain untouched. [Recovery tests](../tests/workspace-recovery.test.js) use a [0.4.0 fixture](../tests/fixtures/v0.4.0-review.json).
 
-Over-budget captures return 413 `STORAGE_LIMIT`. During restore, the saved review remains readable with a storage warning. With no saved snapshot, the chooser reports the issue and other checkouts remain available. Existing feedback saves and cleanup are allowed under a reduced budget. Use **Manage storage → Clear historical source → Retry scan**. If necessary, clear history in another checkout using the shared budget or narrow the changes. A successful retry announces an update for explicit activation. **Delete repository review data** is a separate destructive operation requiring the checkout name.
+### Storage limits
 
-The store writes each immutable snapshot once, then updates review metadata on decisions. Clearing historical source protects the active and latest snapshots of each comparison, pending proposals, and unsubmitted captures within their lease. Cleanup runs after the metadata commit and preserves blobs shared with other checkouts. A later write retries interrupted cleanup.
+Ordiff targets ten snapshots per repository within a shared 512 MiB budget based on serialized size. Each capture allows 500 changed files, 64 MiB of full text and 2 MiB per revision. Cleanup protects active and latest snapshots, pending proposals, unsubmitted captures within their renewable 30-minute lease and shared blobs. Decisions, quotes and published batches survive source eviction.
 
-Legacy browser feedback and review keys import using an installation ID and digest. Matching progress imports into the active pass. Mismatched progress remains legacy history. The normal edit limit is 50,000 characters per comment or general instruction. Older long drafts retain their text. Skipped, conflicting or unreadable drafts are surfaced through **Show original drafts**. Copy them before clearing the profile. A confirmed repository reset clears browser drafts, navigation and legacy feedback for that checkout. The server checks the reset ID on new client writes so delayed requests cannot restore deleted content.
+For `STORAGE_LIMIT`, keep working on the saved review and [clear historical source](../README.md#local-state). If necessary, clear eligible source in another checkout or narrow the diff. A confirmed repository reset erases that checkout’s reviews and drafts. The reset ID blocks delayed writes from restoring them.
 
-Appearance and navigation stay local to each client. Comment edits debounce for 400 ms and flush on blur. A local `.draft` outbox retains exact expected revisions and pending text until server acknowledgement. On conflict, **Use latest** discards the pending edit; **Save as another comment** preserves it separately. Retrying never silently overwrites another window's newer record. Keep the original browser profile when recovering unsent drafts.
+### Draft conflicts
 
-Back up the whole data root and the browser profile while Ordiff and its MCP clients are stopped. Restore the data root as a unit using the matching application version. See the [desktop recovery steps](desktop.md#upgrade-from-040-and-roll-back). Development and desktop roots remain separate.
+Edits save after 400 ms or when the editor loses focus. The local `.draft` entry retains pending text and expected revisions until the server confirms the save.
 
-Resource mutations carry explicit IDs and optimistic revisions. Error responses identify conflicts (409), evicted source (410), limits (413), or invalid comparison selections (422). Legacy `/api/file`, workspace, and plan adapters remain for compatibility; new integrations should use snapshot-bound resources and MCP proposals.
+**Use latest** discards pending edits. **Save as new comments** creates separate comments and appends pending general instructions to the saved instructions.
 
-Text pages and lists are bounded. Diff display pages mount at most 500 canonical rows, full-file pages request 200 lines, and word highlighting runs in a worker with workload limits. Whitespace hiding changes presentation only. Selected ranges keep revision side and inclusive source coordinates, with limits of 100 lines and 16 KiB captured quote/context. Original anchors remain available after reassignment.
+Legacy progress imports into the matching pass. Mismatches remain in history. Older drafts keep text beyond the 50,000-character editing limit. Copy long or skipped drafts from **Show original drafts** before shortening them or clearing the profile.
 
 ## Verification
 
-| Command             | Coverage                                                                                                            |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `npm run typecheck` | Strict TypeScript, including unused locals and parameters                                                           |
-| `npm run test:core` | Review state, real temporary Git repositories, local file/API behavior, persistence, and a real MCP stdio handshake |
-| `npm run test:ui`   | React interactions, navigation, review progression, Undo, preview modes, comparison panes, and error recovery       |
-| `npm test`          | Both test suites                                                                                                    |
-| `npm run build`     | Type checking and production bundles, workers, fonts, and PDF assets                                                |
-| `npm run preview`   | Production build with the same local API                                                                            |
-| `npm run desktop:verify` | Current bundle contents, strict signatures, isolated installer, bundled Git/MCP, offline handoff and shutdown |
-| `npm run desktop:benchmark` | Startup, capture and decision latency against the verified macOS bundle |
+Run `npm test` for core and UI tests, then `npm run build` for strict type checking and production assets. Integration tests use temporary Git repositories, loopback ports, workers and a real MCP subprocess. [CI](../.github/workflows/verify.yml) also runs audits and verifies the macOS bundle.
 
-Integration tests bind loopback ports and launch Git and Node workers. Browser checks should cover both appearances, desktop and drawer layouts, keyboard focus, long paths, empty and completed reviews, stale plans, and failed previews. For comparison changes, inspect both revisions and ensure zoom, page navigation, worksheet selection, downloads, and retries remain scoped to their pane.
-
-For a focused check of the review workflow, run the integration and review-cycle tests from the checkout root.
+For focused checks, pass test files directly to the runner.
 
 ```sh
-node_modules/.bin/tsx --test tests/integration.test.js tests/review-cycle.test.js
+node --import tsx --test tests/integration.test.js tests/review-cycle.test.js
 npm run test:ui -- tests/ui/app.test.tsx tests/ui/review-cycle.test.tsx
 ```
 
-The [CI workflow](../.github/workflows/verify.yml) runs tests, the type-checked production build, audits and macOS packaging. Hardware-dependent benchmarks run separately.
+After [building the Mac app](desktop.md#build-and-install), `npm run desktop:verify` checks packaged resources, signatures, a staged upgrade, Git, MCP, offline delivery, Word extraction, Markdown images and shutdown.
 
 ## Performance budgets
 
-On a quiet Apple Silicon Mac, rebuild, verify and run `npm run desktop:benchmark`. The benchmark starts a fresh bundled Node process per launch, uses temporary data and reads through the complete JSON response. These are warm filesystem-cache measurements. Native window creation, WebKit paint and laptop energy use require separate checks.
+On an idle Apple Silicon Mac, run `npm run desktop:benchmark` after verifying the bundle. Each launch starts a fresh bundled Node process with temporary data and warm filesystem caches. Startup ends at the first complete workspace response. Measure native window creation, paint and [energy use](desktop.md#manual-validation) separately.
 
-| Workload | Release target | Local result on 2026-12-12 |
-| --- | --- | --- |
-| Empty workspace, spawn to first workspace response, median of five | ≤300 ms | 52.6 ms |
-| Restore a saved plan over 40 untracked TypeScript files, median of five | ≤1,000 ms | 485.9 ms |
-| Open 500 untracked files including a 20,000-line diff, one capture | ≤10 s | 4.62 s |
-| Save 20 distinct decisions on that snapshot using `knownSnapshotId`, p95 | ≤200 ms and no retransmitted diff | 1.7 ms |
-| Native process group idle, 300 s foreground and 300 s minimized | <1% of one core in each interval | Manual check pending |
+Local results on 2026-12-23 use Node 24.22.2 on one Mac. Timings are medians of three runs per build. The baseline is `5f6d7c2` with its original dependencies. The optimized build is `206ef56`.
 
-A separate three-file check measured the bundled Node process only. With one SSE subscriber it used 0.04 CPU seconds in 70 seconds. After disconnection and a two-second settling period, a 20-second trace recorded no Git launches and no measurable Node CPU delta. This excludes the native process, WebKit and child Git CPU. Follow the [macOS energy procedure](desktop.md#manual-validation) for the release measurement.
+| Workload | Target | Baseline | Optimized |
+| --- | --- | --- | --- |
+| Packaged JavaScript | ≤5,817,519 bytes | 11,635,038 bytes | 5,566,454 bytes |
+| Empty startup, median of five | ≤300 ms | 58.4 ms | 59.4 ms |
+| Restore a plan over 40 untracked files, median of five | ≤1,000 ms | 516.4 ms | 157.3 ms |
+| Capture 500 untracked files including a 20,000-line diff | ≤10 s | 4,650.4 ms | 328.3 ms |
+| Save 20 decisions with `knownSnapshotId`, p95 | ≤200 ms without resending the diff | 1.5 ms | 1.5 ms |
+| Native process group idle, 300 seconds foreground and 300 minimized | <1% of one core per interval | Pending | Pending |
 
-Scale regressions also check rejection of file 501 and exact wording in a 1,000-comment batch. Diff rendering is paged, but the compatibility response still carries complete review metadata. Record the fixture and machine when comparing results.
+The size check sums uncompressed `.js`, `.mjs` and `.cjs` files under `Contents/Resources/runtime`, including dependencies. It excludes Node, the native shell and other assets.
+
+For navigation, prompts and paged reads, run `node --import tsx tests/review-performance.mjs` with the same script and Node version in both checkouts. It reports first and warm timings separately, excluding HTTP and browser rendering.
 
 ## Accessibility and browser checks
 
-Test keyboard-only paths in both themes with reduced motion. At 390, 768, 1024, 1280 and 1440 px, move between gutter lines and sides, extend a range with Shift, comment on the selection, open the feedback rail or drawer and dismiss with Escape. Verify visible focus, return to the trigger, skip links, status announcements, horizontal overflow and zoom. Check that an incoming edit requires a fresh preview and that refresh focuses its text. Run axe on onboarding, an active checkout, sample review and cycle, feedback and prompt dialogs. Inspect incomplete findings manually, including contrast, and repeat with VoiceOver.
-
-On 2026-12-12, the 0.5.0 release build passed 141 core and 190 UI tests on a clean installation with Node 24.22.2. Strict type checking, the production build, both npm audits, three packaged tests and the benchmarks above passed. The extracted ZIP matched the tested app and passed strict signature verification. Vite warned about the lazy PDF and ExcelJS chunks. Installation reported deprecated transitive packages `lodash.isequal` and `whatwg-encoding`.
-
-Chromium exercised both appearances, all five line-selection widths, image comparison, mode and link changes, missing newlines and draft persistence. Targeted axe-core 4.14.1 WCAG A/AA scans reported no outstanding automated violations on the onboarding, active review, sample review, cycle dialog, feedback and prompt screens after label fixes. Playwright WebKit against the packaged backend restored a saved line comment, detected another tab's instruction edit, refreshed the preview, returned keyboard focus and swapped text in the utility window.
-
-Automated tests cover two-client publication on both HTTP routes, immutable batches and revocation. The interactive publication click was not performed. These checks leave [native window testing, VoiceOver, sleep/wake and process-group energy](desktop.md#manual-validation) open. See [Verify Ordiff](https://github.com/Pittawat2542/ordiff/actions/workflows/verify.yml) for hosted results.
+- At 390, 768, 1024, 1280 and 1440 px, test both themes, reduced motion, keyboard navigation, selections and comments. Check drawers, Escape, focus return, skip links, announcements, overflow and zoom.
+- Cover empty and completed reviews, long paths, stale plans and preview failures. Verify each comparison pane’s controls independently. Change feedback in another window and confirm that refreshing a stale preview focuses its text.
+- Run axe on onboarding, live and sample reviews, review cycles, feedback and prompts. Inspect incomplete results and contrast manually. Repeat with VoiceOver. See the [release validation record](releases.md#050-package-verification).

@@ -25,7 +25,7 @@ The five [MCP tools](docs/mcp.md) keep their inputs. Restart adapters and reload
 
 ### Verification and limitations
 
-The [local validation record](docs/development.md#performance-budgets) covers 141 core tests, 190 UI tests, clean installation, strict type checks, production builds, npm audits, accessibility scans and the rebuilt Apple Silicon bundle. Vite still reports large lazy PDF and ExcelJS chunks. The Mac download is ad-hoc signed and has no Apple notarization. Gatekeeper may block it. See the [manual desktop checklist](docs/desktop.md#manual-validation) for outstanding native checks.
+See the [0.5.0 validation record](docs/releases.md#050-package-verification) for test results, build warnings and outstanding [manual desktop checks](docs/desktop.md#manual-validation). The Mac download has an ad-hoc signature and no Apple notarization. Gatekeeper may block it.
 
 ## 0.4.0 — 2026-11-21
 
