@@ -34,17 +34,55 @@ export async function publicationInput(
   };
 }
 
-export function formatPrompt(workspace, files, general, feedbackStatus) {
-  const intentLabels = { change: "Change", keep: "Keep", note: "Note" };
-  const sectionReference = (section) =>
-    [
-      section.oldRange && `original ${range(section.oldRange)}`,
-      section.newRange && `working ${range(section.newRange)}`,
-    ]
-      .filter(Boolean)
-      .join("; ");
-  const range = (value) =>
-    `L${value[0]}${value[0] === value[1] ? "" : `–${value[1]}`}`;
+export const intentLabels = { change: "Change", keep: "Keep", note: "Note" };
+
+export function sectionReference(section) {
+  const range = ([start, end]) => `L${start}${start === end ? "" : `–${end}`}`;
+  return [
+    section.oldRange && `original ${range(section.oldRange)}`,
+    section.newRange && `working ${range(section.newRange)}`,
+  ].filter(Boolean).join("; ");
+}
+
+/**
+ * @template {{path: string, text: string}} T
+ * @param {{comments: T[]}} state
+ */
+export function feedbackFiles(state) {
+  /** @type {Map<string, T[]>} */
+  const files = new Map();
+  for (const comment of state.comments) {
+    if (!comment.text.trim()) continue;
+    const comments = files.get(comment.path);
+    if (comments) comments.push(comment);
+    else files.set(comment.path, [comment]);
+  }
+  return [...files]
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([path, comments]) => ({ path, comments }));
+}
+
+// Each immutable snapshot has its own index, shared across previews and edits.
+const references = new WeakMap();
+
+export function feedbackStatus(comment, { sections, version }) {
+  let index = references.get(sections);
+  if (!index) {
+    const paths = new Set(), byId = new Map();
+    for (const { id, path } of sections) {
+      paths.add(path);
+      byId.set(id, path);
+    }
+    references.set(sections, (index = { paths, byId }));
+  }
+  if (!index.paths.has(comment.path)) return "missing-file";
+  if (comment.anchor && comment.anchor.snapshotId !== version) return "stale-section";
+  if (comment.section && index.byId.get(comment.section.id) !== comment.path)
+    return "stale-section";
+  return "current";
+}
+
+export function formatPrompt(workspace, files, general) {
   if (!files.length && !general) return "";
   const parts = [
     "# Review feedback",
@@ -56,10 +94,11 @@ export function formatPrompt(workspace, files, general, feedbackStatus) {
     parts.push(`## File: ${file.path}`);
     for (const comment of file.comments) {
       const status = feedbackStatus(comment, workspace);
+      const lines = comment.section && sectionReference(comment.section);
       const context = comment.anchor
         ? `Captured ${comment.anchor.side} L${comment.anchor.startLine}–${comment.anchor.endLine}\n${comment.anchor.quote || ""}`
         : comment.section
-          ? `Section: ${comment.section.hunk}${sectionReference(comment.section) ? `\nLines: ${sectionReference(comment.section)}` : ""}`
+          ? `Section: ${comment.section.hunk}${lines ? `\nLines: ${lines}` : ""}`
           : "Whole file";
       const warning =
         status === "current"

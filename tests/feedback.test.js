@@ -38,17 +38,14 @@ const comment = (id, path, text, intent = "change", anchor) => ({
   ...(anchor ? { section: anchor } : {}),
 });
 
+const changeRequest = (id, text) =>
+  comment(id, section.path, text, "change", captureSection(section, "v1"));
+
 test("feedback groups nonempty comments by file without repeating shared sections", () => {
   let state = createFeedback();
   for (const item of [
     comment("a", "src/run.ts", "Keep the wording.", "keep"),
-    comment(
-      "b",
-      "src/run.ts",
-      "Fix the result.",
-      "change",
-      captureSection(section, "v1"),
-    ),
+    changeRequest("b", "Fix the result."),
     comment("blank", "empty.ts", " \n "),
   ]) {
     state = reduceFeedback(state, { type: "add", comment: item });
@@ -94,13 +91,7 @@ test("legacy notes import once as contextual section comments and preserve captu
 });
 
 test("captured references survive changed diffs and can be explicitly reassigned or made file-level", () => {
-  const item = comment(
-    "a",
-    section.path,
-    "Adjust this.",
-    "change",
-    captureSection(section, "v1"),
-  );
+  const item = changeRequest("a", "Adjust this.");
   const changed = {
     ...workspace,
     version: "v2",
@@ -135,13 +126,7 @@ test("prompt exports only selected commented files with verbatim intent and capt
   const state = createFeedback({
     general: "Use the existing tests.\nKeep this second line.",
     comments: [
-      comment(
-        "one",
-        section.path,
-        "Handle empty input.\n  Preserve indentation.",
-        "change",
-        captureSection(section, "v1"),
-      ),
+      changeRequest("one", "Handle empty input.\n  Preserve indentation."),
       comment("two", section.path, "The public name works.", "keep"),
       comment("three", section.path, "Called by the CLI.", "note"),
       comment("secret", "excluded.ts", "Do not export me."),
@@ -151,18 +136,15 @@ test("prompt exports only selected commented files with verbatim intent and capt
     paths: [section.path, section.path],
     includeGeneral: true,
   });
-  assert.ok(prompt.includes("/work/project"));
-  assert.ok(prompt.includes("Use the existing tests.\nKeep this second line."));
-  assert.ok(prompt.includes("Handle empty input.\n  Preserve indentation."));
-  assert.ok(prompt.includes("@@ -10,2 +10,3 @@ run"));
-  assert.ok(prompt.includes("original L10–11; working L10–11"));
-  assert.ok(
-    prompt.includes("Keep") &&
-      prompt.includes("Change") &&
-      prompt.includes("Note"),
-  );
-  assert.equal(prompt.includes("excluded.ts"), false);
-  assert.equal(prompt.includes("Do not export me"), false);
+  for (const expected of [
+    workspace.repo.path,
+    "Use the existing tests.\nKeep this second line.",
+    "Handle empty input.\n  Preserve indentation.",
+    section.symbol,
+    "original L10–11; working L10–11",
+    "### Keep", "### Change", "### Note",
+  ]) assert.ok(prompt.includes(expected), `Missing from prompt: ${expected}`);
+  assert.doesNotMatch(prompt, /excluded\.ts|Do not export me/);
   assert.equal(prompt.match(/Handle empty input/g).length, 1);
   assert.equal(
     prompt,
@@ -176,15 +158,7 @@ test("prompt exports only selected commented files with verbatim intent and capt
 test("general-only, file-only, and empty selections export independently, including stale warnings", () => {
   const state = createFeedback({
     general: "Tighten up the UI.",
-    comments: [
-      comment(
-        "a",
-        section.path,
-        "Fix this.",
-        "change",
-        captureSection(section, "v1"),
-      ),
-    ],
+    comments: [changeRequest("a", "Fix this.")],
   });
   const general = buildPrompt(workspace, state, {
     paths: [],
@@ -225,4 +199,23 @@ test("capturing a large section does not overflow the call stack", () => {
     })),
   };
   assert.deepEqual(captureSection(large, "v1").newRange, [1, 150000]);
+});
+
+test("prompt validation reads the diff once for many references, including stale ones", () => {
+  let reads = 0;
+  const sections = Array.from({ length: 100 }, (_, i) => ({
+    get id() { reads++; return String(i); },
+    path: "code.ts",
+  }));
+  const comments = sections.map(({ id }) =>
+    comment(id, "code.ts", "Check", "note", { id, hunk: id, version: "v1" }),
+  );
+  reads = 0;
+  const prompt = buildPrompt(
+    { ...workspace, sections: sections.slice(1) },
+    { general: "", comments },
+    { paths: ["code.ts"], includeGeneral: false },
+  );
+  assert.equal(prompt.match(/needs rechecking/g).length, 1);
+  assert.ok(reads <= sections.length * 2, `read section IDs ${reads} times`);
 });

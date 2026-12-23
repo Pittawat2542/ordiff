@@ -1,5 +1,4 @@
-import { formatPrompt } from "../shared/prompt.js";
-import { feedbackFiles, feedbackStatus } from "./feedback";
+import { feedbackFiles, formatPrompt } from "../shared/prompt.js";
 import type { FeedbackState, Workspace } from "./types";
 
 export function buildPrompt(
@@ -11,13 +10,13 @@ export function buildPrompt(
     includeResolved?: boolean;
   },
 ) {
+  const paths = new Set(selection.paths);
   const files = feedbackFiles({
-    ...state,
     comments: state.comments.filter(
-      (c) => selection.includeResolved || c.status !== "resolved",
+      (c) => paths.has(c.path) && (selection.includeResolved || c.status !== "resolved"),
     ),
-  }).filter((file) => selection.paths.includes(file.path));
+  });
   const general =
     selection.includeGeneral && state.general.trim() ? state.general : "";
-  return formatPrompt(workspace, files, general, feedbackStatus);
+  return formatPrompt(workspace, files, general);
 }

@@ -7,11 +7,8 @@ import type {
   Workspace,
 } from "./types";
 
-export const intentLabels = {
-  change: "Change",
-  keep: "Keep",
-  note: "Note",
-} as const;
+import { intentLabels } from "../shared/prompt.js";
+export { intentLabels, sectionReference, feedbackFiles, feedbackStatus } from "../shared/prompt.js";
 
 export function captureSection(
   section: DiffSection,
@@ -135,43 +132,4 @@ export function reduceFeedback(
     case "general":
       return { ...state, general: action.text };
   }
-}
-
-export function feedbackFiles(state: FeedbackState) {
-  const files = new Map<string, FeedbackComment[]>();
-  for (const comment of state.comments) {
-    if (!comment.text.trim()) continue;
-    const comments = files.get(comment.path) || [];
-    comments.push(comment);
-    files.set(comment.path, comments);
-  }
-  return [...files]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([path, comments]) => ({ path, comments }));
-}
-
-export function feedbackStatus(comment: FeedbackComment, workspace: Workspace) {
-  if (!workspace.sections.some((section) => section.path === comment.path))
-    return "missing-file";
-  if (comment.anchor && comment.anchor.snapshotId !== workspace.version) return "stale-section";
-  if (
-    comment.section &&
-    !workspace.sections.some(
-      (section) =>
-        section.id === comment.section!.id && section.path === comment.path,
-    )
-  )
-    return "stale-section";
-  return "current";
-}
-
-export function sectionReference(section: FeedbackSection) {
-  const range = (value: [number, number]) =>
-    `L${value[0]}${value[0] === value[1] ? "" : `–${value[1]}`}`;
-  return [
-    section.oldRange && `original ${range(section.oldRange)}`,
-    section.newRange && `working ${range(section.newRange)}`,
-  ]
-    .filter(Boolean)
-    .join("; ");
 }

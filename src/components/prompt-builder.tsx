@@ -1,7 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ReviewController } from "../hooks/use-review";
-import { buildPrompt } from "../prompt";
-import { publicationInput } from "../../shared/prompt.js";
+import { formatPrompt, publicationInput } from "../../shared/prompt.js";
 import { feedbackStatus } from "../feedback";
 import type { Workspace } from "../types";
 import { Icon } from "../icons";
@@ -14,7 +13,10 @@ import {
 import { Button } from "./ui/button";
 import { Textarea } from "./ui/textarea";
 
-export function PromptBuilder({
+// Retain the selection and exit animation, but skip building hidden previews.
+export const PromptBuilder = memo(PromptDialog, (a, b) => !a.open && !b.open);
+
+function PromptDialog({
   review,
   open,
   close,
@@ -48,8 +50,10 @@ export function PromptBuilder({
       : file.comments.filter((comment) => comment.status !== "resolved"),
   }));
   const hasFiles = files.length > 0;
-  const selected = files.filter((file) => file.checked && file.eligible.length);
-  const comments = selected.flatMap((file) => file.eligible);
+  const selected = files
+    .filter((file) => file.checked && file.eligible.length)
+    .map(({ path, eligible }) => ({ path, comments: eligible }));
+  const comments = selected.flatMap((file) => file.comments);
   const batches =
     workspace?.cycle?.batches.filter((b) => b.status === "published") ?? [];
   const batch = batches.find((b) => b.id === chosenBatch) ?? batches.at(-1);
@@ -60,11 +64,7 @@ export function PromptBuilder({
   const hasGeneral = includeGeneral && !!feedback.state.general.trim();
   const prompt =
     workspace && (selected.length || hasGeneral)
-      ? buildPrompt(workspace, feedback.state, {
-          paths: selected.map((file) => file.path),
-          includeGeneral,
-          includeResolved,
-        })
+      ? formatPrompt(workspace, selected, hasGeneral ? feedback.state.general : "")
       : "";
   useLayoutEffect(() => {
     // An event can refresh an open preview just before the user clicks.

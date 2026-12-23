@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MAX_COMMENT_LENGTH } from "../../shared/prompt.js";
 import {
   captureSection,
@@ -575,7 +575,7 @@ export function useFeedback(
         },
       });
   }
-  const files = feedbackFiles(state);
+  const files = useMemo(() => feedbackFiles(state), [state.comments]);
   const saving = !!(queue?.edits.size || queue?.running);
   return {
     state,
